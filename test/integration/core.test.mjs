@@ -5,7 +5,6 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { ClawCore, CORE_ERRORS } from '../../src/core/claw-core.js';
-import { MemoryStore } from '../../src/core/memory.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const mockPath = path.join(here, '..', 'fixtures', 'mock-runtime.mjs');
@@ -338,26 +337,12 @@ test('图片：image.created 事件进入事件流', async (t) => {
   assert.equal(image.caption, 'mock 截图');
 });
 
-test('记忆：自发反馈写入记忆，撤销后删除', async (t) => {
-  const dir = await mkdtemp(path.join(os.tmpdir(), 'claw-mem-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
-  const memoryStore = await new MemoryStore(path.join(dir, 'memories.json')).init();
-
-  const { core } = await makeCore(t, {
-    coreOptions: { selfFeedback: { enabled: true }, memoryStore },
-  });
+test('纯聊天不产出总结卡（只有用过工具才有）', async (t) => {
+  const { core } = await makeCore(t, { mode: 'chat' });
   const events = collector(core);
   const conversation = await core.createConversation({ cwd: process.cwd() });
   await core.send(conversation.id, '你好').result;
-
-  const written = events.find((event) => event.kind === 'memory.written');
-  assert.ok(written, '小动作产出后应写一条记忆');
-  assert.equal(written.text, '记下：mock 观察。');
-  assert.equal(core.listMemories().length, 1);
-
-  assert.equal(await core.forgetMemory(written.id), true);
-  assert.equal(core.listMemories().length, 0);
-  assert.ok(events.some((event) => event.kind === 'memory.removed' && event.id === written.id));
+  assert.equal(events.filter((event) => event.kind === 'turn.summary').length, 0);
 });
 
 async function waitForEvent(events, predicate, timeoutMs = 3_000) {

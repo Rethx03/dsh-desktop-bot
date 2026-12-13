@@ -47,7 +47,7 @@ core.onEvent(conversationId, handler)
 | `tool.toggle` / `thinking.toggle` | 包内自行处理，宿主不用管 |
 | `artifact.open` | 打开文件（产物事件尚未产出） |
 | `code.copy` | 包内处理（剪贴板） |
-| `memory.undo` | 记忆功能未实现 |
+| `memory.undo` | 不使用：记忆功能已下线 |
 | `plan.*` / `choice.pick` / `agent.select` | 对应事件尚未产出 |
 
 ## 4. 当前喂不满的部分（明确缺口）
@@ -57,7 +57,7 @@ core.onEvent(conversationId, handler)
 | `plan` / `progress` | DSH 的 TodoWrite 类事件没有进协议 |
 | `summary` | 需要核心聚合用量/文件变更后产出 |
 | `artifact` / `image` | 附件与产物未接 |
-| `memory` | 记忆功能未实现 |
+| `memory` | 记忆功能已下线，不产出该类型（不为填类型硬造事件） |
 | `agents` | 子代理事件未转发 |
 | `choice` | `ctx.userQuestions` 未接 |
 | `code` / `list` / `table` / `quote` | 不需要单独喂：`text` 的 Markdown 渲染会自动拆成这些形态 |

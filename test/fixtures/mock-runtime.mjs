@@ -56,6 +56,11 @@ async function runTurn(command) {
     write({ v: 1, type: 'text', request_id: requestId, content: 'hello, ' });
     write({ v: 1, type: 'text', request_id: requestId, content: 'I am Claw.' });
 
+    if (mode === 'chat') {
+      sendResult(requestId, sessionId, 'completed', { output: 'hello, I am Claw.', stop_reason: 'completed' });
+      return;
+    }
+
     if (mode === 'crash') {
       process.exit(3);
       return;

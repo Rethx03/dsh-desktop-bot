@@ -21,7 +21,6 @@ export class ChatModel {
   #toolById = new Map();
   #askById = new Map();
   #agentsId = null;
-  #afterTurnText = '';
 
   get messages() {
     return this.#messages;
@@ -38,7 +37,6 @@ export class ChatModel {
   apply(event) {
     switch (event.kind) {
       case 'turn.started':
-        this.#afterTurnText = '';
         this.#openText = null;
         this.#openThinking = null;
         this.#agentsId = null;
@@ -64,10 +62,7 @@ export class ChatModel {
       }
 
       case 'assistant.delta': {
-        if (event.afterTurn === true) {
-          this.#afterTurnText += event.text ?? '';
-          return [];
-        }
+        if (event.afterTurn === true) return [];
         const actions = [];
         if (this.#openThinking) {
           this.#finishMessage(this.#openThinking);
@@ -209,17 +204,6 @@ export class ChatModel {
         return [{ op: 'append', message }];
       }
 
-      case 'memory.written': {
-        const message = { id: event.id, kind: 'memory', text: event.text };
-        this.#messages.push(message);
-        return [{ op: 'append', message }];
-      }
-
-      case 'memory.removed': {
-        this.#messages = this.#messages.filter((item) => item.id !== event.id);
-        return [{ op: 'remove', id: event.id }];
-      }
-
       case 'turn.summary': {
         const message = {
           id: nextId('summary'),
@@ -245,13 +229,6 @@ export class ChatModel {
           this.#messages.push(notice);
           actions.push({ op: 'append', message: notice });
         }
-        const afterText = event.afterTurn?.output || this.#afterTurnText;
-        if (event.afterTurn?.status === 'completed' && afterText && !/^无[\s。.!！]*$/.test(afterText.trim())) {
-          const note = { id: nextId('after'), kind: 'notice', title: '小动作', detail: afterText.trim(), tone: '' };
-          this.#messages.push(note);
-          actions.push({ op: 'append', message: note });
-        }
-        this.#afterTurnText = '';
         return actions;
       }
 

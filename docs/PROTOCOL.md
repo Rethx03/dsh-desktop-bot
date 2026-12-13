@@ -78,8 +78,7 @@ Claw 核心与 `claw-runtime`（跑在 DSH profile 里的插件）之间唯一�
 核心另外自产 `turn.summary`（轮次结束前的统计卡：耗时 / 工具次数 / token / 产物清单），
 不属于线协议，但同样落盘、同样参与回放。
 
-核心还会自产 `memory.written` / `memory.removed`：小动作产出的观察写入最小记忆，
-UI 用 memory 卡展示并可撤销。这两类事件同样不在线协议里。
+自发反馈（after_turn）的结果不进入消息流，也不存记忆；UI 只在状态栏短暂提示。
 
 UI 只订阅右列；换内核时右列不变。
 

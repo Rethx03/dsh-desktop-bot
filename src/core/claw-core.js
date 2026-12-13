@@ -39,7 +39,6 @@ export class ClawCore {
   #approvalTimeoutMs;
   #turnTimeoutMs;
   #selfFeedback;
-  #memory;
   #queue = [];
   #active = null;
   #listeners = new Map();
@@ -56,7 +55,6 @@ export class ClawCore {
     approvalTimeoutMs = 300_000,
     turnTimeoutMs = 600_000,
     selfFeedback = null,
-    memoryStore = null,
   }) {
     if (!store) throw new Error('ClawCore requires a store');
     if (typeof clientFactory !== 'function') throw new Error('ClawCore requires a clientFactory');
@@ -70,7 +68,6 @@ export class ClawCore {
       enabled: selfFeedback?.enabled === true,
       prompt: selfFeedback?.prompt ?? DEFAULT_SELF_FEEDBACK_PROMPT,
     };
-    this.#memory = memoryStore;
   }
 
   /** 便捷构造：store + 默认 RuntimeClient 工厂。 */
@@ -179,23 +176,6 @@ export class ClawCore {
     return this.#store.readEvents(conversationId);
   }
 
-  /** 记忆列表（最小记忆：一句文本 + 来源）。 */
-  listMemories() {
-    return this.#memory ? this.#memory.list() : [];
-  }
-
-  /** 撤销一条记忆；成功时发 memory.removed。 */
-  async forgetMemory(id) {
-    if (!this.#memory) return false;
-    const memory = this.#memory.get(id);
-    const removed = await this.#memory.remove(id);
-    if (removed && memory?.conversationId) {
-      const event = { kind: 'memory.removed', conversationId: memory.conversationId, id };
-      await this.#persist(memory.conversationId, event);
-      this.#emit(event);
-    }
-    return removed;
-  }
 
   /** 会话丢失后，由用户显式选择「重新开始」：换一个新的 session_id。 */
   async resetSession(conversationId) {
@@ -491,18 +471,8 @@ export class ClawCore {
       const outcome = await handle.result;
       job.requestId = null;
 
-      // 小动作产出的观察写进「记忆」：能写、能撤，UI 用 memory 卡展示。
-      const observation = outcome.afterTurn?.status === 'completed' ? String(outcome.afterTurn.output ?? '').trim() : '';
-      if (this.#memory && observation !== '' && !/^无[\s。.!！]*$/.test(observation)) {
-        const memory = await this.#memory.add({ text: observation, conversationId, turnId });
-        if (memory) {
-          const written = { kind: 'memory.written', conversationId, turnId, id: memory.id, text: memory.text };
-          await this.#persist(conversationId, written);
-          this.#emit(written);
-        }
-      }
-
-      // 轮次总结：在结束事件之前发，UI 先看到总结再收尾。
+      // 轮次总结：只在真正干了活（用过工具 / 产出文件）时发。
+      // 纯聊天不需要一张统计卡——这是之前每轮都多一张卡的原因。
       const summary = buildTurnSummary({
         turnId,
         conversationId,
@@ -510,8 +480,11 @@ export class ClawCore {
         startedAt,
         endedAt: Date.now(),
       });
-      await this.#persist(conversationId, summary);
-      this.#emit(summary);
+      const didWork = summary.files.length > 0 || outcome.events.some((event) => event.kind === 'tool.started');
+      if (didWork) {
+        await this.#persist(conversationId, summary);
+        this.#emit(summary);
+      }
 
       const ended = {
         kind: 'turn.ended',

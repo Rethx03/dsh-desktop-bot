@@ -39,8 +39,8 @@
       <div class="stream" id="stream"></div>
       <form class="composer" id="composer">
         <div class="composer-row">
-          <textarea id="input" rows="1" placeholder="说点什么…"></textarea>
-          <button class="composer-send" type="submit" id="send" aria-label="发送">
+          <textarea class="composer-input" id="input" rows="1" placeholder="说点什么…"></textarea>
+          <button class="composer-send" type="submit" id="send" aria-label="发送" disabled>
             <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 13V3M4 7l4-4 4 4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>
           </button>
         </div>
@@ -49,87 +49,142 @@
   </div>
 </div>
 
-<div class="modal" id="settings-modal" hidden>
-  <div class="modal-card">
-    <nav class="modal-nav">
-      <button type="button" class="nav-item" data-pane="appearance">形象</button>
-      <button type="button" class="nav-item is-active" data-pane="general">常规</button>
-      <button type="button" class="nav-item" data-pane="connection">连接</button>
-      <button type="button" class="nav-item" data-pane="permissions">权限</button>
-      <button type="button" class="nav-item" data-pane="about">关于</button>
-    </nav>
-    <div class="modal-body">
+<!-- 设置：整窗布局，与原型一致（46px 标题栏 + 196px 侧栏 + 内容区） -->
+<div class="settings-view" id="settings-modal" hidden>
+  <header class="titlebar settings-titlebar">
+    <span class="mark" aria-hidden="true"></span>
+    <span class="window-title">设置</span>
+    <button class="window-close" id="close-settings" type="button" aria-label="关闭设置">
+      <svg width="10" height="10" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.75 2.75 9.25 9.25M9.25 2.75 2.75 9.25" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" fill="none"/></svg>
+    </button>
+  </header>
+
+  <div class="settings-workspace">
+    <aside class="settings-sidebar">
+      <p class="nav-group">外观与行为</p>
+      <div class="nav-items">
+        <button type="button" class="nav-item" data-pane="appearance">形象</button>
+        <button type="button" class="nav-item" data-pane="general">常规</button>
+        <button type="button" class="nav-item" data-pane="connection">连接</button>
+        <button type="button" class="nav-item" data-pane="permissions">权限</button>
+      </div>
+      <div class="nav-foot">
+        <button type="button" class="nav-item" data-pane="about">关于</button>
+      </div>
+    </aside>
+
+    <main class="settings-content">
       <section class="pane" data-pane="appearance" hidden>
-        <h2>形象</h2>
-        <p class="hint">形象只影响渲染，不进入执行链路。</p>
-        <div class="preset-grid" id="preset-grid"></div>
-        <div class="row">
-          <span class="row-label">状态预览</span>
-          <div class="row-control">
-            <button class="btn btn--ghost" type="button" data-avatar-state="thinking">思考</button>
-            <button class="btn btn--ghost" type="button" data-avatar-state="streaming">输出</button>
-            <button class="btn btn--ghost" type="button" data-avatar-state="finished">完成</button>
-            <button class="btn btn--ghost" type="button" data-avatar-state="idle">空闲</button>
+        <h1 class="pane-title">形象</h1>
+        <div class="card">
+          <div class="row row--stacked">
+            <div class="row-text">
+              <span class="row-label">预设</span>
+              <p class="row-hint">形象只影响渲染，不进入执行链路</p>
+            </div>
+            <div class="row-control row-control--stacked">
+              <div class="preset-grid" id="preset-grid"></div>
+            </div>
+          </div>
+          <div class="row">
+            <div class="row-text"><span class="row-label">状态预览</span></div>
+            <div class="row-control">
+              <button class="btn btn--secondary btn--compact" type="button" data-avatar-state="thinking">思考</button>
+              <button class="btn btn--secondary btn--compact" type="button" data-avatar-state="streaming">输出</button>
+              <button class="btn btn--secondary btn--compact" type="button" data-avatar-state="finished">完成</button>
+              <button class="btn btn--secondary btn--compact" type="button" data-avatar-state="idle">空闲</button>
+            </div>
           </div>
         </div>
       </section>
 
       <section class="pane" data-pane="general" hidden>
-        <h2>常规</h2>
-        <div class="row">
-          <span class="row-label">主题</span>
-          <div class="row-control seg" id="theme-seg">
-            <button type="button" data-theme="dark">深色</button>
-            <button type="button" data-theme="light">浅色</button>
+        <h1 class="pane-title">常规</h1>
+        <div class="card">
+          <div class="row">
+            <div class="row-text"><span class="row-label">主题</span></div>
+            <div class="row-control">
+              <div class="seg" role="radiogroup" aria-label="主题" id="theme-seg">
+                <button type="button" class="seg-item" role="radio" aria-checked="true" data-theme="dark">深色</button>
+                <button type="button" class="seg-item" role="radio" aria-checked="false" data-theme="light">浅色</button>
+              </div>
+            </div>
+          </div>
+          <div class="row">
+            <div class="row-text">
+              <span class="row-label">自发反馈</span>
+              <p class="row-hint">回复结束后做一个小动作</p>
+            </div>
+            <div class="row-control">
+              <button class="switch" id="self-feedback" type="button" role="switch" aria-checked="true"><span class="switch-knob"></span></button>
+            </div>
           </div>
         </div>
-        <div class="row">
-          <span class="row-label">自发反馈</span>
-          <div class="row-control">
-            <button class="switch" id="self-feedback" type="button" role="switch" aria-checked="true"><span class="knob"></span></button>
-          </div>
-        </div>
-        <p class="hint">开启后，每轮回复结束会在同一会话里追加一次「小动作」，由协议层的 <code>after_turn</code> 驱动。</p>
       </section>
 
       <section class="pane" data-pane="connection" hidden>
-        <h2>连接</h2>
-        <div class="row">
-          <span class="row-label">账号</span>
-          <div class="row-control"><span class="value" id="account-status">由 DeepSeek Harness 管理</span></div>
-        </div>
-        <div class="row">
-          <span class="row-label">模型</span>
-          <div class="row-control"><select id="model-select"></select></div>
-        </div>
-        <div class="row">
-          <span class="row-label">检查连接</span>
-          <div class="row-control"><button class="btn btn--ghost" id="check-connection" type="button">检查</button><span class="value" id="check-result"></span></div>
+        <h1 class="pane-title">连接</h1>
+        <div class="card">
+          <div class="row">
+            <div class="row-text">
+              <span class="row-label">账号</span>
+              <p class="row-hint">由 DeepSeek Harness 管理</p>
+            </div>
+            <div class="row-control"><span class="row-value" id="account-status">已登录</span></div>
+          </div>
+          <div class="row">
+            <div class="row-text"><span class="row-label">模型</span></div>
+            <div class="row-control"><select class="select" id="model-select"></select></div>
+          </div>
+          <div class="row">
+            <div class="row-text">
+              <span class="row-label">检查连接</span>
+              <p class="row-hint">读取模型目录，不消耗额度</p>
+            </div>
+            <div class="row-control">
+              <span class="row-value" id="check-result">未检查</span>
+              <button class="btn btn--secondary btn--compact" id="check-connection" type="button">检查</button>
+            </div>
+          </div>
         </div>
       </section>
 
       <section class="pane" data-pane="permissions" hidden>
-        <h2>权限</h2>
-        <div class="row">
-          <span class="row-label">权限模式</span>
-          <div class="row-control seg" id="permission-seg">
-            <button type="button" data-permission="never">自动执行</button>
-            <button type="button" data-permission="ask">每次确认</button>
+        <h1 class="pane-title">权限</h1>
+        <div class="card">
+          <div class="row">
+            <div class="row-text">
+              <span class="row-label">权限模式</span>
+              <p class="row-hint">自动执行不打断；每次确认会在工具执行前询问</p>
+            </div>
+            <div class="row-control">
+              <div class="seg" role="radiogroup" aria-label="权限模式" id="permission-seg">
+                <button type="button" class="seg-item" role="radio" aria-checked="false" data-permission="never">自动执行</button>
+                <button type="button" class="seg-item" role="radio" aria-checked="true" data-permission="ask">每次确认</button>
+              </div>
+            </div>
           </div>
-        </div>
-        <div class="row">
-          <span class="row-label">工作区</span>
-          <div class="row-control"><span class="value" id="workspace-path"></span></div>
+          <div class="row">
+            <div class="row-text"><span class="row-label">工作区</span></div>
+            <div class="row-control"><span class="row-value" id="workspace-path">—</span></div>
+          </div>
         </div>
       </section>
 
       <section class="pane" data-pane="about" hidden>
-        <h2>关于</h2>
-        <div class="row"><span class="row-label">版本</span><span class="value" id="about-version"></span></div>
-        <div class="row"><span class="row-label">运行时</span><span class="value" id="about-runtime"></span></div>
+        <h1 class="pane-title">关于</h1>
+        <div class="card">
+          <div class="row">
+            <div class="row-text"><span class="row-label">版本</span></div>
+            <div class="row-control"><span class="row-value" id="about-version">—</span></div>
+          </div>
+          <div class="row">
+            <div class="row-text"><span class="row-label">运行时</span></div>
+            <div class="row-control"><span class="row-value" id="about-runtime">—</span></div>
+          </div>
+        </div>
       </section>
-    </div>
-    <button class="btn btn--ghost modal-close" id="close-settings" type="button">关闭</button>
+    </main>
   </div>
 </div>
 

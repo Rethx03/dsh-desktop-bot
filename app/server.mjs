@@ -17,7 +17,6 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { ClawCore, ConversationStore, resolveLaunch } from '../src/core/index.js';
-import { MemoryStore } from '../src/core/memory.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, '..');
@@ -90,8 +89,7 @@ export async function startServer(options = {}) {
       }
     : resolveLaunch({ profile: options.profile ?? process.env.CLAW_PROFILE ?? 'clawdev' });
 
-  const memory = await new MemoryStore(path.join(dataDir, 'memories.json')).init();
-  const core = await ClawCore.create({ store, launch, memoryStore: memory, selfFeedback: settings.selfFeedback });
+  const core = await ClawCore.create({ store, launch, selfFeedback: settings.selfFeedback });
   await core.start();
 
   // 默认模型：优先 deepseek-account/deepseek-flash，否则取目录第一个。
@@ -190,14 +188,6 @@ export async function startServer(options = {}) {
       if (pathname === '/api/questions' && req.method === 'POST') {
         const body = await readBody(req);
         const ok = core.answerQuestion(body.askId, body.answers);
-        return json(res, ok ? 200 : 404, { ok });
-      }
-      if (pathname === '/api/memories' && req.method === 'GET') {
-        return json(res, 200, { memories: core.listMemories() });
-      }
-      if (pathname === '/api/memories/undo' && req.method === 'POST') {
-        const body = await readBody(req);
-        const ok = await core.forgetMemory(body.id);
         return json(res, ok ? 200 : 404, { ok });
       }
       if (pathname === '/api/settings' && req.method === 'PUT') {

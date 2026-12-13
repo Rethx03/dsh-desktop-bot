@@ -80,7 +80,7 @@ test('失败轮次产出 notice', () => {
   assert.match(notice.detail, /boom/);
 });
 
-test('自发反馈：after_turn 文本变成「小动作」而不是主回复', () => {
+test('自发反馈：after_turn 文本不进消息流，也不污染主回复', () => {
   const { model } = run([
     { kind: 'turn.started', turnId: 't1', prompt: 'x' },
     { kind: 'assistant.delta', text: '主回复' },
@@ -90,12 +90,10 @@ test('自发反馈：after_turn 文本变成「小动作」而不是主回复', 
   const snapshot = model.snapshot();
   const bot = snapshot.find((m) => m.kind === 'text' && m.role === 'bot');
   assert.equal(bot.text, '主回复');
-  const note = snapshot.find((m) => m.kind === 'notice');
-  assert.equal(note.title, '小动作');
-  assert.equal(note.detail, '观察');
+  assert.equal(snapshot.filter((m) => m.kind === 'notice').length, 0, '小动作只走状态栏，不占消息卡');
 });
 
-test('自发反馈回复「无」时不产出小动作', () => {
+test('自发反馈回复「无」时消息流不受影响', () => {
   const { model } = run([
     { kind: 'turn.started', turnId: 't1', prompt: 'x' },
     { kind: 'assistant.delta', text: '好' },
@@ -131,18 +129,10 @@ test('计划 / 进度 / 产物 / 子代理 / 总结 折叠成对应卡片', () =
   assert.equal(summary.files[0].path, 'D:\\notes.md');
 });
 
-test('图片与记忆卡片', () => {
+test('图片卡片', () => {
   resetIds();
   const model = new ChatModel();
   model.apply({ kind: 'turn.started', turnId: 't1', prompt: 'x' });
   model.apply({ kind: 'image.created', src: 'data:image/png;base64,AA', caption: '截图' });
-
-  const written = model.apply({ kind: 'memory.written', id: 'mem-1', text: '用户喜欢简洁回答' });
-  assert.equal(written[0].op, 'append');
-  assert.deepEqual(written[0].message, { id: 'mem-1', kind: 'memory', text: '用户喜欢简洁回答' });
   assert.ok(model.snapshot().some((m) => m.kind === 'image'));
-
-  const removed = model.apply({ kind: 'memory.removed', id: 'mem-1' });
-  assert.deepEqual(removed, [{ op: 'remove', id: 'mem-1' }]);
-  assert.equal(model.snapshot().filter((m) => m.kind === 'memory').length, 0);
 });

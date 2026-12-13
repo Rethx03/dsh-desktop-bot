@@ -69,7 +69,13 @@ async function boot() {
 
   window.once('ready-to-show', () => window?.show());
   window.on('closed', () => { window = null; });
-  await window.loadURL(server.url);
+  await window.loadURL(server.url + (process.env.CLAW_URL_SUFFIX ?? ''));
+
+  if (process.env.CLAW_CAPTURE_JS) {
+    // 等页面完成启动（绑定事件、加载状态）再执行，否则点击会打在未绑定的按钮上。
+    await new Promise((resolve) => setTimeout(resolve, Number(process.env.CLAW_CAPTURE_JS_DELAY ?? 1200)));
+    await window.webContents.executeJavaScript(process.env.CLAW_CAPTURE_JS);
+  }
 
   if (capturePath) {
     await new Promise((resolve) => setTimeout(resolve, captureDelay));

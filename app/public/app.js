@@ -13,6 +13,8 @@ let avatar = null;
 let stream = null;
 let state = null;
 let activeConversationId = null;
+let activeTurn = false;
+let pendingTheme = null;
 
 /* ---------------- API ---------------- */
 
@@ -34,7 +36,7 @@ function setStatus(text) {
 
 /* ---------------- 消息流 ---------------- */
 
-function ensureStream(theme = state?.settings?.theme ?? 'light') {
+function ensureStream(theme = state?.settings?.theme ?? 'dark') {
   if (stream) return stream;
   stream = createStream(streamEl, {
     theme,
@@ -57,13 +59,6 @@ function ensureStream(theme = state?.settings?.theme ?? 'light') {
         }).catch((error) => setStatus(`提交选择失败：${error.message}`));
         return;
       }
-      if (action.type === 'memory.undo') {
-        void api('/api/memories/undo', {
-          method: 'POST',
-          body: JSON.stringify({ id: action.item.id }),
-        }).catch((error) => setStatus(`撤销失败：${error.message}`));
-        return;
-      }
       if (action.type === 'action' && action.label === '新开会话') {
         void newConversation();
       }
@@ -72,15 +67,21 @@ function ensureStream(theme = state?.settings?.theme ?? 'light') {
   return stream;
 }
 
-/** 换主题要重建 stream（claw-messages 在创建时绑定主题），并重放已有消息。 */
+/**
+ * claw-messages 只在容器「没有」data-theme 时才写入主题，而 destroy() 不删这个属性。
+ * 所以重建前必须清掉它并清空子节点，否则第二次永远沿用旧主题。
+ */
 function resetStreamForTheme(theme) {
   if (stream) {
     stream.destroy();
     stream = null;
   }
   entryNodes.clear();
+  streamEl.innerHTML = '';
+  streamEl.removeAttribute('data-theme');
   const next = ensureStream(theme);
   next.render(model.messages);
+  stickToBottom(true);
 }
 
 function applyActions(actions) {
@@ -130,6 +131,17 @@ function applyActions(actions) {
       continue;
     }
   }
+  if (actions.length > 0) stickToBottom();
+}
+
+/** 贴底跟随；用户主动往上翻时不打扰。 */
+function stickToBottom(force = false) {
+  const element = streamEl;
+  const nearBottom = element.scrollHeight - element.scrollTop - element.clientHeight < 120;
+  if (!force && !nearBottom) return;
+  requestAnimationFrame(() => {
+    element.scrollTop = element.scrollHeight;
+  });
 }
 
 function renderAvatarState(kind) {
@@ -185,7 +197,7 @@ async function refreshConversations() {
   }
   if (body.conversations.length === 0) {
     const empty = document.createElement('p');
-    empty.className = 'hint';
+    empty.className = 'row-hint';
     empty.textContent = '还没有对话';
     list.appendChild(empty);
   }
@@ -202,11 +214,15 @@ async function openConversation(id) {
   stream.clear();
   for (const event of events) model.apply(event);
   stream.render(model.messages);
+  stickToBottom(true);
   await refreshConversations();
 }
 
 async function newConversation() {
-  const body = await api('/api/conversations', { method: 'POST', body: JSON.stringify({ title: `对话 ${new Date().toLocaleTimeString()}` }) });
+  const body = await api('/api/conversations', {
+    method: 'POST',
+    body: JSON.stringify({ title: `对话 ${new Date().toLocaleTimeString()}` }),
+  });
   state = await api('/api/state');
   activeConversationId = body.conversation.id;
   await openConversation(body.conversation.id);
@@ -216,6 +232,7 @@ async function newConversation() {
 async function send(text) {
   if (!activeConversationId) await newConversation();
   setStatus('思考中…');
+  stickToBottom(true);
   await api('/api/turn', {
     method: 'POST',
     body: JSON.stringify({ conversationId: activeConversationId, text }),
@@ -229,10 +246,26 @@ function connectEvents() {
   source.onmessage = (message) => {
     const event = JSON.parse(message.data);
     if (event.conversationId !== activeConversationId) return;
+    if (event.kind === 'turn.started') activeTurn = true;
     applyActions(model.apply(event));
     renderAvatarState(event.kind);
-    if (event.kind === 'turn.ended') setStatus(event.ok ? '就绪' : '出错');
     if (event.kind === 'turn.started') setStatus('思考中…');
+    if (event.kind === 'turn.ended') {
+      activeTurn = false;
+      const afterText = event.afterTurn?.status === 'completed' ? String(event.afterTurn.output ?? '').trim() : '';
+      if (event.ok && afterText && !/^无[\s。.!！]*$/.test(afterText)) {
+        // 自发反馈是后台动作，不占消息卡：只在状态栏短暂显示。
+        setStatus(`小动作：${afterText}`);
+        setTimeout(() => setStatus('就绪'), 5000);
+      } else {
+        setStatus(event.ok ? '就绪' : '出错');
+      }
+      if (pendingTheme) {
+        const theme = pendingTheme;
+        pendingTheme = null;
+        resetStreamForTheme(theme);
+      }
+    }
   };
   source.onerror = () => setStatus('与本地服务的连接断开，重试中…');
 }
@@ -240,7 +273,6 @@ function connectEvents() {
 /* ---------------- 设置 ---------------- */
 
 function mountAvatar(presetId) {
-  const preset = AVATAR_PRESETS[presetId] ?? AVATAR_PRESETS.classic;
   if (avatar) avatar.destroy();
   $('avatar').innerHTML = '';
   avatar = mountBlobMark($('avatar'), { preset: presetId in AVATAR_PRESETS ? presetId : 'classic', size: 56 });
@@ -276,7 +308,9 @@ async function renderModelSelect() {
       const option = document.createElement('option');
       option.value = `${provider.provider}/${entry.id}`;
       option.textContent = entry.name ?? entry.id;
-      if (state.settings.model && state.settings.model.provider === provider.provider && state.settings.model.id === entry.id) option.selected = true;
+      if (state.settings.model && state.settings.model.provider === provider.provider && state.settings.model.id === entry.id) {
+        option.selected = true;
+      }
       group.appendChild(option);
     }
     select.appendChild(group);
@@ -285,28 +319,49 @@ async function renderModelSelect() {
 }
 
 function activatePane(name) {
-  for (const item of document.querySelectorAll('.modal-nav .nav-item')) item.classList.toggle('is-active', item.dataset.pane === name);
-  for (const pane of document.querySelectorAll('.modal-body .pane')) pane.hidden = pane.dataset.pane !== name;
+  for (const item of document.querySelectorAll('.settings-sidebar .nav-item')) {
+    item.classList.toggle('is-active', item.dataset.pane === name);
+  }
+  for (const pane of document.querySelectorAll('.settings-content .pane')) {
+    pane.hidden = pane.dataset.pane !== name;
+  }
+}
+
+function applyTheme(theme) {
+  state.settings.theme = theme;
+  $('app').dataset.theme = theme;
+  $('settings-modal').dataset.theme = theme;
+  for (const button of document.querySelectorAll('#theme-seg .seg-item')) {
+    button.setAttribute('aria-checked', String(button.dataset.theme === theme));
+  }
+  // 流式输出中途重建 stream 会丢控制器，等这一轮结束再换。
+  if (activeTurn) {
+    pendingTheme = theme;
+    setStatus('本轮结束后切换主题');
+  } else {
+    resetStreamForTheme(theme);
+  }
 }
 
 function wireSettings() {
   $('open-settings').addEventListener('click', () => {
     $('settings-modal').hidden = false;
+    $('settings-modal').dataset.theme = state.settings.theme;
     activatePane('general');
     renderPresetGrid();
     void renderModelSelect();
   });
-  $('close-settings').addEventListener('click', () => { $('settings-modal').hidden = true; });
-  for (const nav of document.querySelectorAll('.modal-nav .nav-item')) {
+  $('close-settings').addEventListener('click', () => {
+    $('settings-modal').hidden = true;
+  });
+  for (const nav of document.querySelectorAll('.settings-sidebar .nav-item')) {
     nav.addEventListener('click', () => activatePane(nav.dataset.pane));
   }
-  for (const button of document.querySelectorAll('#theme-seg button')) {
+  for (const button of document.querySelectorAll('#theme-seg .seg-item')) {
     button.addEventListener('click', async () => {
       const theme = button.dataset.theme;
-      $('app').dataset.theme = theme;
+      applyTheme(theme);
       await api('/api/settings', { method: 'PUT', body: JSON.stringify({ theme }) });
-      state.settings.theme = theme;
-      resetStreamForTheme(theme);
     });
   }
   $('self-feedback').addEventListener('click', async () => {
@@ -314,7 +369,7 @@ function wireSettings() {
     $('self-feedback').setAttribute('aria-checked', String(next));
     await api('/api/settings', { method: 'PUT', body: JSON.stringify({ selfFeedback: { enabled: next } }) });
   });
-  for (const button of document.querySelectorAll('#permission-seg button')) {
+  for (const button of document.querySelectorAll('#permission-seg .seg-item')) {
     button.addEventListener('click', async () => {
       const permission = button.dataset.permission;
       await api('/api/settings', { method: 'PUT', body: JSON.stringify({ permission }) });
@@ -339,17 +394,32 @@ function wireSettings() {
   for (const button of document.querySelectorAll('[data-avatar-state]')) {
     button.addEventListener('click', () => avatar?.setState(button.dataset.avatarState));
   }
-
 }
 
 function syncSettingsControls() {
   $('app').dataset.theme = state.settings.theme;
-  for (const button of document.querySelectorAll('#theme-seg button')) button.classList.toggle('is-active', button.dataset.theme === state.settings.theme);
-  for (const button of document.querySelectorAll('#permission-seg button')) button.classList.toggle('is-active', button.dataset.permission === state.settings.permission);
+  $('settings-modal').dataset.theme = state.settings.theme;
+  for (const button of document.querySelectorAll('#theme-seg .seg-item')) {
+    button.setAttribute('aria-checked', String(button.dataset.theme === state.settings.theme));
+  }
+  for (const button of document.querySelectorAll('#permission-seg .seg-item')) {
+    button.setAttribute('aria-checked', String(button.dataset.permission === state.settings.permission));
+  }
   $('self-feedback').setAttribute('aria-checked', String(state.settings.selfFeedback.enabled));
   $('workspace-path').textContent = state.workspace ?? '—';
   $('about-version').textContent = state.version ?? '—';
   $('about-runtime').textContent = state.mock ? 'mock runtime' : 'DeepSeek Harness';
+  $('account-status').textContent = state.mock
+    ? '模拟运行时'
+    : state.settings.model
+      ? `由 Harness 管理 · ${state.settings.model.provider}`
+      : '未配置';
+}
+
+/* ---------------- 输入框 ---------------- */
+
+function syncSendState() {
+  $('send').disabled = $('input').value.trim() === '';
 }
 
 /* ---------------- 启动 ---------------- */
@@ -381,14 +451,17 @@ async function boot() {
     const text = $('input').value.trim();
     if (!text) return;
     $('input').value = '';
+    syncSendState();
     void send(text).catch((error) => setStatus(`发送失败：${error.message}`));
   });
+  $('input').addEventListener('input', syncSendState);
   $('input').addEventListener('keydown', (event) => {
     if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault();
       $('composer').requestSubmit();
     }
   });
+  syncSendState();
 }
 
 boot().catch((error) => {
