@@ -6,6 +6,7 @@
  *   normal | resume_rejected | crash | slow | approval | silent | bad_frame | no_ready
  */
 import { createInterface } from 'node:readline';
+import { existsSync, writeFileSync } from 'node:fs';
 
 const mode = process.env.MOCK_MODE ?? 'normal';
 const write = (frame) => process.stdout.write(`${JSON.stringify(frame)}\n`);
@@ -31,6 +32,16 @@ async function runTurn(command) {
   try {
     const resumed = String(sessionId).includes('resume');
     write({ v: 1, type: 'session', request_id: requestId, session_id: sessionId, resumed });
+
+    // crash_once：每个 marker 文件只崩一次；用于验证「崩溃 → 重启 → resume」。
+    if (mode === 'crash_once') {
+      const marker = process.env.MOCK_CRASH_MARKER;
+      if (marker && !existsSync(marker)) {
+        writeFileSync(marker, 'crashed\n');
+        process.exit(3);
+      }
+    }
+
     if (mode === 'bad_frame') write({ v: 1, type: 'text', request_id: requestId });
 
     write({ v: 1, type: 'thinking', request_id: requestId, content: 'thinking' });

@@ -30,6 +30,8 @@ docs/test-rounds/ 每轮测试记录（审计用）
 - ✅ 失败显形：resume 被拒、进程崩溃、握手超时、非法帧都有明确错误码，不静默降级
 - ✅ 审批桥：DSH 的 `approval/request` 瀑布 → `approval` 帧 → 宿主决策 → `allowed-once / rejected`；
   allow 与 deny 两条真实路径都已验证
+- ✅ 崩溃恢复：runtime 死亡后自动重启，并用同一 `session_id` 冷恢复
+- ✅ 事件回放：`core.transcript()` 把落盘事件折叠成按轮次组织的视图，UI 重开可直接渲染
 - ✅ UI 门面：会话存储、串行调度、状态机（idle/running/broken/failed）、事件订阅
 - ✅ 确定性测试：32 个用例跑在 mock runtime 上，不花钱、不碰系统文件
 
@@ -48,6 +50,7 @@ core.onEvent(conversation.id, (event) => render(event));   // turn.started / ass
 const { turnId, result } = core.send(conversation.id, '你好', { model });
 const outcome = await result;    // { ok, status, sessionId, text, error }
 
+const transcript = await core.transcript(conversation.id); // 回放：按轮次组织的视图
 core.cancel(conversation.id);    // 停止按钮
 await core.close();
 ```

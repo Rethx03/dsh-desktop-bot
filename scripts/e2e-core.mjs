@@ -81,6 +81,19 @@ async function main() {
   const afterSecond = core.getConversation(conversation.id);
   check('第 2 轮后 turnCount=2', afterSecond.turnCount === 2, String(afterSecond.turnCount));
 
+  // 冷恢复：杀掉 runtime 进程再重开，必须 resume 同一会话（而不是新开）
+  await core.restart();
+  const t3 = Date.now();
+  const third = await core.send(conversation.id, '请再说一次上一轮创建的文件名，只回答文件名。', { model }).result;
+  const turn3Ms = Date.now() - t3;
+  check('重启后仍能完成', third.ok, `${third.status} ${third.error?.code ?? ''}`);
+  check('重启后 resume 同一 session', third.sessionId === first.sessionId, `${third.sessionId}`);
+  check('重启后记忆仍在', /core-notes\.md/.test(third.text), third.text.slice(0, 40));
+
+  const transcript = await core.transcript(conversation.id);
+  check('事件回放得到 3 轮', transcript.turns.length === 3, `${transcript.turns.length} 轮`);
+  check('回放里工具记录完整', transcript.turns[0].tools.length > 0 && transcript.turns[0].tools[0].status === 'ok');
+
   const persisted = await store.readEvents(conversation.id);
   const kinds = new Set(persisted.map((e) => e.kind));
   check('事件已落盘', kinds.has('turn.started') && kinds.has('turn.ended') && kinds.has('assistant.delta'), `${persisted.length} 条`);
@@ -101,6 +114,8 @@ async function main() {
         bootMs,
         turn1Ms,
         turn2Ms,
+        turn3Ms,
+        transcriptTurns: transcript.turns.length,
         conversation: core.getConversation(conversation.id),
         persistedEvents: persisted.length,
         checks,

@@ -10,6 +10,7 @@
  * UI 只需要：create / send / cancel / onEvent / list。
  */
 import { randomUUID } from 'node:crypto';
+import { buildTranscript, recentTurns } from './history.js';
 
 export const CORE_ERRORS = Object.freeze({
   CLOSED: 'CLAW_CORE_CLOSED',
@@ -33,6 +34,7 @@ export class ClawCore {
   #queue = [];
   #active = null;
   #listeners = new Map();
+  #persistChain = Promise.resolve();
   #closed = false;
 
   constructor({
@@ -113,6 +115,17 @@ export class ClawCore {
 
   getConversation(id) {
     return this.#store.getConversation(id);
+  }
+
+  /** 该会话的完整轮次视图（UI 重开时用）。 */
+  async transcript(conversationId) {
+    const events = await this.#store.readEvents(conversationId);
+    return buildTranscript(events);
+  }
+
+  /** 最近 N 轮，首屏用。 */
+  async history(conversationId, limit = 20) {
+    return recentTurns(await this.transcript(conversationId), limit);
   }
 
   /** 会话丢失后，由用户显式选择「重新开始」：换一个新的 session_id。 */
@@ -216,8 +229,19 @@ export class ClawCore {
     const active = this.#active;
     if (!active || (event.requestId && event.requestId !== active.requestId)) return;
     const enriched = { ...event, conversationId: active.conversationId, turnId: active.turnId };
-    void this.#store.appendEvent(active.conversationId, enriched).catch(() => {});
+    void this.#persist(active.conversationId, enriched);
     this.#emit(enriched);
+  }
+
+  /**
+   * 事件必须按到达顺序落盘：appendFile 之间没有顺序保证，
+   * 一旦 turn.ended 先落、tool.finished 后落，回放时就会丢事件。
+   */
+  #persist(conversationId, event) {
+    this.#persistChain = this.#persistChain
+      .then(() => this.#store.appendEvent(conversationId, event))
+      .catch(() => {});
+    return this.#persistChain;
   }
 
   async #handleApproval(frame) {
@@ -286,7 +310,7 @@ export class ClawCore {
       conversation = await this.#store.patchConversation(conversationId, { state: 'running' });
 
       const started = { kind: 'turn.started', turnId, conversationId, sessionId, prompt };
-      await this.#store.appendEvent(conversationId, started);
+      await this.#persist(conversationId, started);
       this.#emit(started);
 
       const handle = this.#client.execute({
@@ -315,7 +339,7 @@ export class ClawCore {
         error: outcome.error,
         resumeRejected: outcome.resumeRejected,
       };
-      await this.#store.appendEvent(conversationId, ended);
+      await this.#persist(conversationId, ended);
       this.#emit(ended);
 
       if (outcome.resumeRejected) {
@@ -339,7 +363,7 @@ export class ClawCore {
         error: { code: error.code ?? 'CLAW_CORE_ERROR', message: error.message },
         resumeRejected: false,
       };
-      await this.#store.appendEvent(conversationId, ended).catch(() => {});
+      await this.#persist(conversationId, ended);
       this.#emit(ended);
       await this.#store.patchConversation(conversationId, { state: 'failed' }).catch(() => {});
       return { ...failedOutcome('failed', null, ended.error), turnId, conversationId };

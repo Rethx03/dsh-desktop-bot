@@ -1,0 +1,107 @@
+{
+  "at": "2026-12-13T12:31:51.159Z",
+  "bootMs": 1927,
+  "turn1Ms": 2861,
+  "turn2Ms": 1034,
+  "turn3Ms": 2208,
+  "transcriptTurns": 3,
+  "conversation": {
+    "id": "conv-8e93822f-0bc6-419c-a3dc-1e09349ea871",
+    "title": "e2e",
+    "cwd": "D:\\workspace\\dsh-desktop-bot\\dsh-desktop-bot\\.e2e-workspace",
+    "sessionId": "claw-f0158bbf-c186-4499-992b-ed6d5cf08847",
+    "state": "idle",
+    "sessionLost": false,
+    "turnCount": 3,
+    "createdAt": "2026-12-13T12:31:42.489Z",
+    "updatedAt": "2026-12-13T12:31:50.833Z"
+  },
+  "persistedEvents": 100,
+  "checks": [
+    {
+      "name": "第 1 轮完成",
+      "ok": true,
+      "detail": "completed "
+    },
+    {
+      "name": "session 由 Claw 生成",
+      "ok": true,
+      "detail": "claw-f0158bbf-c186-4499-992b-ed6d5cf08847"
+    },
+    {
+      "name": "第 1 轮后会话 idle 且 turnCount=1",
+      "ok": true,
+      "detail": "idle/1"
+    },
+    {
+      "name": "有工具调用事件",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "工作目录出现产物",
+      "ok": true,
+      "detail": "core-notes.md"
+    },
+    {
+      "name": "第 2 轮完成",
+      "ok": true,
+      "detail": "completed "
+    },
+    {
+      "name": "两轮同一 session",
+      "ok": true,
+      "detail": "claw-f0158bbf-c186-4499-992b-ed6d5cf08847 / claw-f0158bbf-c186-4499-992b-ed6d5cf08847"
+    },
+    {
+      "name": "记得上一轮文件名",
+      "ok": true,
+      "detail": "core-notes.md"
+    },
+    {
+      "name": "第 2 轮更快（热进程）",
+      "ok": true,
+      "detail": "1034ms vs 2861ms"
+    },
+    {
+      "name": "第 2 轮后 turnCount=2",
+      "ok": true,
+      "detail": "2"
+    },
+    {
+      "name": "重启后仍能完成",
+      "ok": true,
+      "detail": "completed "
+    },
+    {
+      "name": "重启后 resume 同一 session",
+      "ok": true,
+      "detail": "claw-f0158bbf-c186-4499-992b-ed6d5cf08847"
+    },
+    {
+      "name": "重启后记忆仍在",
+      "ok": true,
+      "detail": "core-notes.md"
+    },
+    {
+      "name": "事件回放得到 3 轮",
+      "ok": true,
+      "detail": "3 轮"
+    },
+    {
+      "name": "回放里工具记录完整",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "事件已落盘",
+      "ok": true,
+      "detail": "100 条"
+    },
+    {
+      "name": "会话列表可读",
+      "ok": true,
+      "detail": ""
+    }
+  ]
+}

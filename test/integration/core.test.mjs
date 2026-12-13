@@ -9,11 +9,11 @@ import { ClawCore, CORE_ERRORS } from '../../src/core/claw-core.js';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const mockPath = path.join(here, '..', 'fixtures', 'mock-runtime.mjs');
 
-async function makeCore(t, { mode = 'normal', coreOptions = {} } = {}) {
+async function makeCore(t, { mode = 'normal', coreOptions = {}, env = {} } = {}) {
   const dataDir = await mkdtemp(path.join(os.tmpdir(), 'claw-core-'));
   const core = await ClawCore.create({
     dataDir,
-    launch: { command: process.execPath, args: [mockPath], env: { MOCK_MODE: mode } },
+    launch: { command: process.execPath, args: [mockPath], env: { MOCK_MODE: mode, ...env } },
     ...coreOptions,
   });
   await core.start();
@@ -181,6 +181,44 @@ test('同一会话并发发送被拒绝', async (t) => {
   assert.throws(() => core.send(conversation.id, '二'), (error) => error.code === CORE_ERRORS.CONVERSATION_BUSY);
   core.cancel(conversation.id);
   await turn.result;
+});
+
+test('崩溃后自动重启，并 resume 同一会话', async (t) => {
+  const markerDir = await mkdtemp(path.join(os.tmpdir(), 'claw-crash-'));
+  const marker = path.join(markerDir, 'crash.marker');
+  t.after(() => rm(markerDir, { recursive: true, force: true }));
+
+  const { core } = await makeCore(t, { mode: 'crash_once', env: { MOCK_CRASH_MARKER: marker } });
+  const conversation = await core.createConversation({ cwd: process.cwd() });
+
+  const first = await core.send(conversation.id, '一').result;
+  assert.equal(first.ok, false);
+  assert.equal(first.error.code, 'CLAW_RUNTIME_EXIT');
+  const sessionId = core.getConversation(conversation.id).sessionId;
+  assert.ok(sessionId, '崩溃前 Claw 已经持有 session_id');
+
+  const second = await core.send(conversation.id, '二').result;
+  assert.equal(second.ok, true, second.error?.message ?? '');
+  assert.equal(second.sessionId, sessionId, '重启后必须续接原会话，而不是新开');
+  assert.equal(core.getConversation(conversation.id).state, 'idle');
+});
+
+test('事件可回放成轮次视图（UI 重开路径）', async (t) => {
+  const { core } = await makeCore(t);
+  const conversation = await core.createConversation({ cwd: process.cwd() });
+  await core.send(conversation.id, '你好').result;
+
+  const transcript = await core.transcript(conversation.id);
+  assert.equal(transcript.turns.length, 1);
+  const [turn] = transcript.turns;
+  assert.equal(turn.status, 'completed');
+  assert.equal(turn.tools.length, 1);
+  assert.equal(turn.tools[0].status, 'ok');
+  assert.ok(turn.assistantText.length > 0, '回放应能拿到助手文本');
+
+  const history = await core.history(conversation.id);
+  assert.equal(history.turns.length, 1);
+  assert.equal(history.turns[0].turnId, turn.turnId);
 });
 
 async function waitFor(events, predicate, timeoutMs = 3_000) {
