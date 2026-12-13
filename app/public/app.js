@@ -127,6 +127,25 @@ function renderAvatarState(kind) {
   if (kind === 'turn.ended') setTimeout(() => avatar?.setState('idle'), 1200);
 }
 
+/* ---------------- 窗口壳 ---------------- */
+
+function wireShell() {
+  const controls = $('window-controls');
+  if (!window.clawShell) {
+    controls.hidden = true;
+    return;
+  }
+  controls.hidden = false;
+  for (const button of controls.querySelectorAll('[data-win]')) {
+    button.addEventListener('click', () => {
+      const action = button.dataset.win;
+      if (action === 'minimize') window.clawShell.minimize();
+      if (action === 'maximize') window.clawShell.maximize();
+      if (action === 'close') window.clawShell.close();
+    });
+  }
+}
+
 /* ---------------- 会话 ---------------- */
 
 async function refreshConversations() {
@@ -250,6 +269,7 @@ function activatePane(name) {
 function wireSettings() {
   $('open-settings').addEventListener('click', () => {
     $('settings-modal').hidden = false;
+    activatePane('general');
     renderPresetGrid();
     void renderModelSelect();
   });
@@ -260,7 +280,7 @@ function wireSettings() {
   for (const button of document.querySelectorAll('#theme-seg button')) {
     button.addEventListener('click', async () => {
       const theme = button.dataset.theme;
-      document.documentElement.dataset.theme = theme;
+      $('app').dataset.theme = theme;
       await api('/api/settings', { method: 'PUT', body: JSON.stringify({ theme }) });
       state.settings.theme = theme;
       resetStreamForTheme(theme);
@@ -300,7 +320,7 @@ function wireSettings() {
 }
 
 function syncSettingsControls() {
-  document.documentElement.dataset.theme = state.settings.theme;
+  $('app').dataset.theme = state.settings.theme;
   for (const button of document.querySelectorAll('#theme-seg button')) button.classList.toggle('is-active', button.dataset.theme === state.settings.theme);
   for (const button of document.querySelectorAll('#permission-seg button')) button.classList.toggle('is-active', button.dataset.permission === state.settings.permission);
   $('self-feedback').setAttribute('aria-checked', String(state.settings.selfFeedback.enabled));
@@ -317,6 +337,7 @@ async function boot() {
   syncSettingsControls();
   mountAvatar(state.settings.avatar?.preset ?? 'classic');
   wireSettings();
+  wireShell();
   ensureStream();
   await refreshConversations();
   const first = state.conversations[0];
@@ -328,7 +349,7 @@ async function boot() {
     renderPresetGrid();
     void renderModelSelect();
     const pane = new URLSearchParams(location.search).get('pane');
-    if (pane) activatePane(pane);
+    activatePane(pane ?? 'general');
   }
 
   $('new-chat').addEventListener('click', () => void newConversation());

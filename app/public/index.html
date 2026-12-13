@@ -1,34 +1,52 @@
 <!doctype html>
-<html lang="zh-CN" data-theme="light">
+<html lang="zh-CN">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>Claw 工作台</title>
+<title>Claw</title>
 <link rel="stylesheet" href="./bundle.css" />
 <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
-<div class="app">
-  <aside class="rail">
-    <div class="avatar" id="avatar" aria-label="Claw"></div>
-    <button class="btn btn--primary" id="new-chat" type="button">新对话</button>
-    <div class="conv-list" id="conv-list" role="list"></div>
-    <div class="rail-foot">
-      <button class="btn btn--ghost" id="open-settings" type="button">设置</button>
+<div class="app" id="app" data-theme="dark">
+  <header class="titlebar">
+    <span class="titlebar-title" id="topbar-title">新对话</span>
+    <span class="status" id="status">就绪</span>
+    <div class="window-controls" id="window-controls" hidden>
+      <button class="win-btn" type="button" data-win="minimize" aria-label="最小化">
+        <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M2 5h6" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" fill="none"/></svg>
+      </button>
+      <button class="win-btn" type="button" data-win="maximize" aria-label="最大化">
+        <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><rect x="2.2" y="2.2" width="5.6" height="5.6" rx="1" stroke="currentColor" stroke-width="1.1" fill="none"/></svg>
+      </button>
+      <button class="win-btn win-btn--close" type="button" data-win="close" aria-label="关闭">
+        <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M2.6 2.6l4.8 4.8M7.4 2.6l-4.8 4.8" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" fill="none"/></svg>
+      </button>
     </div>
-  </aside>
+  </header>
 
-  <main class="main">
-    <header class="topbar">
-      <span class="topbar-title" id="topbar-title">新对话</span>
-      <span class="status" id="status">就绪</span>
-    </header>
-    <div class="stream" id="stream"></div>
-    <form class="composer" id="composer">
-      <textarea id="input" rows="1" placeholder="说点什么…（Enter 发送，Shift+Enter 换行）"></textarea>
-      <button class="btn btn--primary" type="submit" id="send">发送</button>
-    </form>
-  </main>
+  <div class="workspace">
+    <aside class="rail">
+      <div class="avatar" id="avatar" aria-label="Claw"></div>
+      <button class="btn btn--primary rail-new" id="new-chat" type="button">新对话</button>
+      <div class="conv-list" id="conv-list" role="list"></div>
+      <div class="rail-foot">
+        <button class="btn btn--ghost rail-settings" id="open-settings" type="button">设置</button>
+      </div>
+    </aside>
+
+    <main class="main">
+      <div class="stream" id="stream"></div>
+      <form class="composer" id="composer">
+        <div class="composer-row">
+          <textarea id="input" rows="1" placeholder="说点什么…"></textarea>
+          <button class="composer-send" type="submit" id="send" aria-label="发送">
+            <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 13V3M4 7l4-4 4 4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>
+          </button>
+        </div>
+      </form>
+    </main>
+  </div>
 </div>
 
 <div class="modal" id="settings-modal" hidden>
@@ -61,8 +79,8 @@
         <div class="row">
           <span class="row-label">主题</span>
           <div class="row-control seg" id="theme-seg">
-            <button type="button" data-theme="light">浅色</button>
             <button type="button" data-theme="dark">深色</button>
+            <button type="button" data-theme="light">浅色</button>
           </div>
         </div>
         <div class="row">

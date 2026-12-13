@@ -156,7 +156,7 @@ test('工作台静态页面可加载', async (t) => {
   const page = await fetch(`${base}/`);
   assert.equal(page.status, 200);
   const html = await page.text();
-  assert.match(html, /Claw 工作台/);
+  assert.match(html, /<title>Claw<\/title>/);
   const bundle = await fetch(`${base}/bundle.js`);
   assert.equal(bundle.status, 200);
   const js = await bundle.text();

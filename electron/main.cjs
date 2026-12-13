@@ -1,0 +1,95 @@
+/**
+ * Electron 壳：无边框窗口 + 本地服务。
+ *
+ * 环境变量：
+ *   CLAW_MOCK=1                 使用 mock runtime
+ *   CLAW_CAPTURE=<png 路径>      加载完成后截图并退出（用于验收，无需人工截屏）
+ *   CLAW_CAPTURE_DELAY=ms       截图前等待（默认 2500）
+ *   CLAW_UI_DATA=<目录>          设置与事件目录
+ *
+ * 用 CJS 写主进程：Electron 的 ESM main 对 'electron' 的解析不稳定（会被
+ * node_modules/electron 的启动器包截胡），require('electron') 才是内置模块。
+ */
+const { app, BrowserWindow, ipcMain } = require('electron');
+const path = require('node:path');
+const { writeFile } = require('node:fs/promises');
+const { pathToFileURL } = require('node:url');
+
+const here = __dirname;
+const repoRoot = path.resolve(here, '..');
+const capturePath = process.env.CLAW_CAPTURE;
+const captureDelay = Number(process.env.CLAW_CAPTURE_DELAY ?? 2500);
+
+let server = null;
+let window = null;
+
+async function shutdown() {
+  try {
+    await server?.close();
+  } finally {
+    app.quit();
+  }
+}
+
+async function boot() {
+  const { startServer } = await import(pathToFileURL(path.join(repoRoot, 'app', 'server.mjs')).href);
+
+  server = await startServer({
+    port: 0,
+    mock: process.env.CLAW_MOCK === '1',
+    mockMode: process.env.CLAW_MOCK_MODE,
+    dataDir: process.env.CLAW_UI_DATA,
+    log: false,
+  });
+
+  window = new BrowserWindow({
+    width: 1120,
+    height: 760,
+    minWidth: 900,
+    minHeight: 560,
+    backgroundColor: '#08080a',
+    frame: false,
+    show: false,
+    title: 'Claw',
+    webPreferences: {
+      preload: path.join(here, 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false,
+    },
+  });
+
+  ipcMain.on('win:minimize', () => window?.minimize());
+  ipcMain.on('win:maximize', () => {
+    if (!window) return;
+    if (window.isMaximized()) window.unmaximize();
+    else window.maximize();
+  });
+  ipcMain.on('win:close', () => window?.close());
+
+  window.once('ready-to-show', () => window?.show());
+  window.on('closed', () => { window = null; });
+  await window.loadURL(server.url);
+
+  if (capturePath) {
+    await new Promise((resolve) => setTimeout(resolve, captureDelay));
+    const image = await window.webContents.capturePage();
+    await writeFile(capturePath, image.toPNG());
+    console.log(`[claw] captured ${capturePath}`);
+    await shutdown();
+  }
+}
+
+app.whenReady().then(boot).catch(async (error) => {
+  console.error('[claw] failed to start:', error);
+  await shutdown();
+});
+
+app.on('window-all-closed', () => {
+  void shutdown();
+});
+
+app.on('before-quit', () => {
+  if (server) void server.close().catch(() => {});
+  server = null;
+});

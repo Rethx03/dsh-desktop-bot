@@ -18,6 +18,7 @@ src/core/         client（传输层）/ store（产品态）/ claw-core（UI �
 src/ui/           纯 UI 逻辑：事件→消息折叠、工具名展示表
 runtime/          DSH profile bundle：热进程 JSONL 服务端
 app/              工作台：本地服务（API + SSE）+ claw-messages / blobmark 页面
+electron/         桌面壳：无边框窗口 + 窗口控制 + 本地服务装配
 scripts/          安装 profile、真实链路 e2e、核心级 e2e
 test/             单元测试（协议/存储）+ 集成测试（client、core × mock runtime）
 docs/PROTOCOL.md  线协议规格
@@ -46,6 +47,7 @@ docs/test-rounds/ 每轮测试记录（审计用）
 & $node app/build.mjs          # 打包 UI
 & $node app/server.mjs         # 真实链路，http://127.0.0.1:8787
 $env:CLAW_MOCK='1'; & $node app/server.mjs   # mock 链路，不调模型
+& $node electron/launch.mjs    # 桌面壳（自动选随机端口）
 ```
 
 页面里已有：claw-messages 消息流（含审批卡）、blobmark 头像、设置五页（形象/常规/连接/权限/关于）、
