@@ -1034,13 +1034,14 @@ function extractPrompt() {
     }
     return out;
   };
-  return walk($('input'));
+  // 标签前后可能有连续空格（插标签时补的空格 + 用户自己敲的），合并成一个
+  return walk($('input'))
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/\n{3,}/g, '\n\n');
 }
 
 /** 附件数组：文件按正文顺序在前，图片在后（token 下标就是文件下标）。 */
-async function attachmentsPayload() {
-  const files = inlineFiles();
-  const images = pendingAttachments;
+async function attachmentsPayload(files = inlineFiles(), images = pendingAttachments) {
   const items = [
     ...files.map((entry) => ({ kind: 'file', name: entry.name, file: entry.file })),
     ...images.map((item) => ({ kind: 'image', name: item.name, file: item.file })),
@@ -1184,15 +1185,18 @@ async function boot() {
       return;
     }
     const text = extractPrompt().trim();
-    const hasFiles = inlineFiles().length > 0;
-    const hasAttachments = hasFiles || pendingAttachments.length > 0;
+    // 必须在清空输入区之前把附件快照下来：文件标签是 DOM 节点，
+    // 清空之后 inlineFiles() 就拿不到了（曾经因此漏传文件、消息里露出 [[att:0]]）。
+    const filesSnapshot = inlineFiles();
+    const imagesSnapshot = pendingAttachments.slice();
+    const hasAttachments = filesSnapshot.length > 0 || imagesSnapshot.length > 0;
     if (!text && !hasAttachments) return;
     $('input').textContent = '';
     autoGrow();
     setRunning(true);
     setAttachMenu(false);
     void (async () => {
-      const attachments = hasAttachments ? await attachmentsPayload() : null;
+      const attachments = hasAttachments ? await attachmentsPayload(filesSnapshot, imagesSnapshot) : null;
       lastSend = { text, attachments };
       await send(text, attachments);
       clearAttachments();
