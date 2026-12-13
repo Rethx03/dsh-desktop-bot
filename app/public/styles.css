@@ -392,8 +392,8 @@ body {
 .attach-menu-item:hover { background: var(--fill); color: var(--text); }
 .attach-menu-item svg { flex: none; color: var(--muted); }
 
-/* 待发送附件：排在输入框上方 */
-.composer-atts { display: flex; flex-wrap: wrap; gap: 8px; padding: 2px 2px 0; }
+/* 待发送图片：排在输入框上方，左边与文本输入区对齐（让开回形针按钮 32px + 间距 8px） */
+.composer-atts { display: flex; flex-wrap: wrap; gap: 8px; padding: 2px 0 0 40px; }
 .composer-atts[hidden] { display: none; }
 
 /* 文件引用：在输入框内部、文本左侧，高度跟一行文字接近 */
