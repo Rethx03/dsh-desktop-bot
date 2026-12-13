@@ -56,7 +56,7 @@ function parseInput(input) {
   }
 }
 
-const TARGET_KEYS = ['file_path', 'path', 'command', 'url', 'pattern', 'query', 'name', 'description', 'skill'];
+const TARGET_KEYS = ['file_path', 'path', 'command', 'url', 'pattern', 'query', 'title', 'task', 'name', 'description', 'skill'];
 
 /** 从工具入参里提取一行目标文本，供工具卡标题使用。 */
 export function toolTarget(input, max = 72) {

@@ -285,6 +285,28 @@ test('自发反馈：关闭时不追加', async (t) => {
   assert.equal(events.filter((e) => e.afterTurn === true).length, 0);
 });
 
+test('富消息：计划 / 产物 / 子代理 / 轮次总结', async (t) => {
+  const { core } = await makeCore(t, { mode: 'rich' });
+  const events = collector(core);
+  const conversation = await core.createConversation({ cwd: process.cwd() });
+
+  const outcome = await core.send(conversation.id, '整理一下').result;
+  assert.equal(outcome.ok, true);
+
+  const kinds = events.map((event) => event.kind);
+  assert.ok(kinds.includes('plan.updated'));
+  assert.ok(kinds.includes('artifact.created'));
+  assert.ok(kinds.includes('agents.updated'));
+  assert.ok(kinds.includes('turn.summary'));
+
+  const summary = events.find((event) => event.kind === 'turn.summary');
+  assert.equal(summary.stats[1], '工具 3 次');
+  assert.deepEqual(summary.files, [{ path: 'notes.md', delta: '写入' }]);
+
+  // 总结必须先于 turn.ended，UI 才能先收卡片再收尾
+  assert.ok(kinds.indexOf('turn.summary') < kinds.indexOf('turn.ended'));
+});
+
 async function waitForEvent(events, predicate, timeoutMs = 3_000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {

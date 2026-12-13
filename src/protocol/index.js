@@ -33,6 +33,10 @@ export const FRAME_TYPES = Object.freeze([
   'thinking',
   'tool_call',
   'tool_result',
+  'plan',
+  'progress',
+  'artifact',
+  'agents',
   'usage',
   'approval',
   'models',
@@ -43,7 +47,7 @@ export const FRAME_TYPES = Object.freeze([
 /** host → runtime 的全部命令类型。 */
 export const COMMAND_TYPES = Object.freeze(['execute', 'cancel', 'approval_reply', 'models', 'shutdown']);
 
-const REQUEST_SCOPED = new Set(['session', 'text', 'thinking', 'tool_call', 'tool_result', 'usage', 'approval', 'result']);
+const REQUEST_SCOPED = new Set(['session', 'text', 'thinking', 'tool_call', 'tool_result', 'plan', 'progress', 'artifact', 'agents', 'usage', 'approval', 'result']);
 
 function isObject(value) {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -147,6 +151,13 @@ function validateFrame(frame) {
       return isNonEmptyString(frame.call_id) && isNonEmptyString(frame.name) ? null : 'tool_call requires call_id and name';
     case 'tool_result':
       return isNonEmptyString(frame.call_id) ? null : 'tool_result requires call_id';
+    case 'plan':
+    case 'progress':
+      return Array.isArray(frame.steps) ? null : `${frame.type} requires steps[]`;
+    case 'artifact':
+      return isNonEmptyString(frame.path) ? null : 'artifact requires path';
+    case 'agents':
+      return Array.isArray(frame.agents) ? null : 'agents requires agents[]';
     case 'approval':
       return isNonEmptyString(frame.approval_id) ? null : 'approval requires approval_id';
     case 'models':
@@ -192,6 +203,20 @@ export function translate(frame) {
         output: frame.output ?? '',
         isError: frame.is_error === true,
       };
+    case 'plan':
+      return { ...base, kind: 'plan.updated', title: frame.title ?? '任务计划', steps: frame.steps };
+    case 'progress':
+      return { ...base, kind: 'progress.updated', title: frame.title ?? '任务进度', steps: frame.steps };
+    case 'artifact':
+      return {
+        ...base,
+        kind: 'artifact.created',
+        path: frame.path,
+        name: frame.name ?? frame.path.split(/[\\/]/).pop(),
+        action: frame.action ?? 'write',
+      };
+    case 'agents':
+      return { ...base, kind: 'agents.updated', agents: frame.agents };
     case 'usage':
       return {
         ...base,

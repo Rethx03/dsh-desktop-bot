@@ -11,6 +11,7 @@
  */
 import { randomUUID } from 'node:crypto';
 import { buildTranscript, recentTurns } from './history.js';
+import { buildTurnSummary } from './summary.js';
 
 export const CORE_ERRORS = Object.freeze({
   CLOSED: 'CLAW_CORE_CLOSED',
@@ -372,6 +373,7 @@ export class ClawCore {
 
   async #run(job) {
     const { conversationId, turnId, prompt } = job;
+    const startedAt = Date.now();
     try {
       if (!this.#client?.isAlive) {
         await this.start();
@@ -403,6 +405,17 @@ export class ClawCore {
       if (job.cancelRequested) this.#client.cancel(handle.requestId);
       const outcome = await handle.result;
       job.requestId = null;
+
+      // 轮次总结：在结束事件之前发，UI 先看到总结再收尾。
+      const summary = buildTurnSummary({
+        turnId,
+        conversationId,
+        events: outcome.events,
+        startedAt,
+        endedAt: Date.now(),
+      });
+      await this.#persist(conversationId, summary);
+      this.#emit(summary);
 
       const ended = {
         kind: 'turn.ended',

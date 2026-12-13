@@ -191,6 +191,9 @@ body {
   padding: 22px 22px 8px;
 }
 
+/* claw-messages 的消息按自然高度排布；flex 默认会压缩它们导致卡片互相覆盖 */
+.stream > * { flex: 0 0 auto; }
+
 .composer {
   position: relative;
   flex: none;

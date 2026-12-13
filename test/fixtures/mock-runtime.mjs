@@ -68,6 +68,83 @@ async function runTurn(command) {
       return;
     }
 
+    if (mode === 'rich') {
+      const planCall = `call-plan-${requestId}`;
+      write({
+        v: 1,
+        type: 'tool_call',
+        request_id: requestId,
+        call_id: planCall,
+        name: 'todo_write',
+        arguments: JSON.stringify({
+          title: '整理日程',
+          todos: [
+            { content: '收集事项', status: 'completed' },
+            { content: '合并重复', status: 'in_progress' },
+            { content: '排优先级', status: 'pending' },
+          ],
+        }),
+      });
+      write({
+        v: 1,
+        type: 'plan',
+        request_id: requestId,
+        title: '整理日程',
+        steps: [
+          { text: '收集事项', state: 'done' },
+          { text: '合并重复', state: 'run' },
+          { text: '排优先级', state: 'todo' },
+        ],
+      });
+      write({ v: 1, type: 'tool_result', request_id: requestId, call_id: planCall, name: 'todo_write', output: 'ok', is_error: false });
+
+      write({
+        v: 1,
+        type: 'progress',
+        request_id: requestId,
+        title: '整理日程',
+        steps: [
+          { text: '收集事项', state: 'done' },
+          { text: '合并重复', state: 'done' },
+          { text: '排优先级', state: 'run' },
+        ],
+      });
+
+      const writeCall = `call-write-${requestId}`;
+      write({ v: 1, type: 'tool_call', request_id: requestId, call_id: writeCall, name: 'write', arguments: '{"file_path":"notes.md"}' });
+      write({ v: 1, type: 'artifact', request_id: requestId, path: 'notes.md', name: 'notes.md', action: 'write' });
+      write({ v: 1, type: 'tool_result', request_id: requestId, call_id: writeCall, name: 'write', output: 'ok', is_error: false });
+
+      const agentCall = `call-agent-${requestId}`;
+      write({ v: 1, type: 'tool_call', request_id: requestId, call_id: agentCall, name: 'subagent', arguments: '{"task":"整理日志"}' });
+      write({
+        v: 1,
+        type: 'agents',
+        request_id: requestId,
+        agents: [{ id: agentCall, name: 'subagent', state: 'running', task: '整理日志' }],
+      });
+      write({ v: 1, type: 'tool_result', request_id: requestId, call_id: agentCall, name: 'subagent', output: 'done', is_error: false });
+      write({
+        v: 1,
+        type: 'agents',
+        request_id: requestId,
+        agents: [{ id: agentCall, name: 'subagent', state: 'idle', task: '整理日志' }],
+      });
+
+      write({
+        v: 1,
+        type: 'usage',
+        request_id: requestId,
+        provider: 'mock',
+        model: 'mock-1',
+        input_tokens: 30,
+        output_tokens: 9,
+        cache_read_tokens: 0,
+      });
+      sendResult(requestId, sessionId, 'completed', { output: '已整理完。', stop_reason: 'completed' });
+      return;
+    }
+
     const callId = `call-${requestId}`;
     write({
       v: 1,

@@ -110,3 +110,23 @@ test('会话丢失产出可操作 notice', () => {
   assert.equal(notice.kind, 'notice');
   assert.deepEqual(notice.actions, ['新开会话']);
 });
+
+test('计划 / 进度 / 产物 / 子代理 / 总结 折叠成对应卡片', () => {
+  const { model } = run([
+    { kind: 'turn.started', turnId: 't1', prompt: 'x' },
+    { kind: 'plan.updated', title: '整理日程', steps: [{ text: 'a', state: 'todo' }] },
+    { kind: 'progress.updated', title: '整理日程', steps: [{ text: 'a', state: 'run' }] },
+    { kind: 'artifact.created', path: 'D:\\notes.md', name: 'notes.md', action: 'write' },
+    { kind: 'agents.updated', agents: [{ id: 'a1', state: 'running' }] },
+    { kind: 'agents.updated', agents: [{ id: 'a1', state: 'idle' }] },
+    { kind: 'turn.summary', stats: ['耗时 1.0s'], files: [{ path: 'D:\\notes.md', delta: '写入' }] },
+    { kind: 'turn.ended', status: 'completed', ok: true },
+  ]);
+  const kinds = model.snapshot().map((m) => m.kind);
+  assert.deepEqual(kinds, ['text', 'plan', 'progress', 'artifact', 'agents', 'summary']);
+  const agents = model.snapshot().find((m) => m.kind === 'agents');
+  assert.equal(agents.agents[0].state, 'idle', 'agents 卡片就地更新而不是重复追加');
+  const summary = model.snapshot().find((m) => m.kind === 'summary');
+  assert.deepEqual(summary.stats, ['耗时 1.0s']);
+  assert.equal(summary.files[0].path, 'D:\\notes.md');
+});

@@ -94,6 +94,26 @@ test('translate 标记 after_turn 帧并传递 result 摘要', () => {
   assert.deepEqual(result.afterTurn, { status: 'completed', output: '观察' });
 });
 
+test('plan / progress / artifact / agents 帧翻译', () => {
+  const plan = translate({ type: 'plan', request_id: 'r', title: '计划', steps: [{ text: 'a', state: 'todo' }] });
+  assert.equal(plan.kind, 'plan.updated');
+  assert.equal(plan.steps.length, 1);
+
+  const progress = translate({ type: 'progress', request_id: 'r', steps: [] });
+  assert.equal(progress.kind, 'progress.updated');
+
+  const artifact = translate({ type: 'artifact', request_id: 'r', path: 'D:\\a\\b.md', action: 'write' });
+  assert.equal(artifact.kind, 'artifact.created');
+  assert.equal(artifact.name, 'b.md');
+
+  const agents = translate({ type: 'agents', request_id: 'r', agents: [{ id: 'a', state: 'running' }] });
+  assert.equal(agents.kind, 'agents.updated');
+
+  assert.equal(parseLine('{"v":1,"type":"plan","request_id":"r","steps":[]}').ok, true);
+  assert.equal(parseLine('{"v":1,"type":"plan","request_id":"r"}').ok, false);
+  assert.equal(parseLine('{"v":1,"type":"artifact","request_id":"r"}').ok, false);
+});
+
 test('错误码是稳定契约', () => {
   assert.equal(ERROR_CODES.MISSING_RESULT, 'CLAW_MISSING_RESULT');
   assert.equal(ERROR_CODES.RESUME_REJECTED, 'CLAW_RESUME_REJECTED');

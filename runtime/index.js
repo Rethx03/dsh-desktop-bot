@@ -11,6 +11,7 @@
 import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
 import { createApprovalBridge } from './approval-bridge.js';
+import { agentEntry, filePathOf, isFileTool, isSubagentTool, isTodoTool, parseTodoSteps } from './tool-events.js';
 
 export const name = 'claw-runtime';
 export const inject = ['agents', 'sessions', 'agentDefaultModel'];
@@ -90,6 +91,9 @@ class StdioServer {
     this.offApproval = null;
     this.activeRequestId = null;
     this.afterTurnPhase = false;
+    this.turnTools = new Map();
+    this.turnAgents = new Map();
+    this.todoSeen = false;
   }
 
   log(message) {
@@ -196,6 +200,9 @@ class StdioServer {
       return;
     }
     this.busy = true;
+    this.turnTools.clear();
+    this.turnAgents.clear();
+    this.todoSeen = false;
     let agent = null;
     let handle = null;
     let resumed = false;
@@ -441,19 +448,63 @@ class StdioServer {
 
   forwardSessionEvent(requestId, sessionId, event, sinks) {
     switch (event.type) {
-      case 'tool/call':
+      case 'tool/call': {
+        const callId = String(event.data.callId);
+        const name = event.data.name;
+        const args = event.data.arguments;
+        this.turnTools.set(callId, { name, args });
+
+        if (isTodoTool(name)) {
+          const parsed = parseTodoSteps(args);
+          if (parsed) {
+            this.write({
+              type: this.todoSeen ? 'progress' : 'plan',
+              request_id: requestId,
+              title: parsed.title,
+              steps: parsed.steps,
+            });
+            this.todoSeen = true;
+          }
+        }
+        if (isSubagentTool(name)) {
+          this.turnAgents.set(callId, agentEntry(name, callId, args));
+          this.write({ type: 'agents', request_id: requestId, agents: [...this.turnAgents.values()] });
+        }
+
         this.write({
           type: 'tool_call',
           request_id: requestId,
-          call_id: String(event.data.callId),
-          name: event.data.name,
-          arguments: event.data.arguments,
+          call_id: callId,
+          name,
+          arguments: args,
         });
         return;
+      }
       case 'tool/result': {
         const message = event.data.message;
         const callId = String(message?.toolCallId ?? message?.content?.[0]?.toolCallId ?? 'unknown');
         const name = event.data.error?.name ?? 'tool';
+        const info = this.turnTools.get(callId);
+        const failed = message?.isError === true || event.data.error !== undefined;
+
+        if (info && isFileTool(info.name) && !failed) {
+          const filePath = filePathOf(info.args);
+          if (filePath) {
+            this.write({
+              type: 'artifact',
+              request_id: requestId,
+              path: filePath,
+              name: filePath.split(/[\\/]/).pop(),
+              action: info.name,
+            });
+          }
+        }
+        if (info && isSubagentTool(info.name)) {
+          const entry = this.turnAgents.get(callId);
+          if (entry) entry.state = failed ? 'closed' : 'idle';
+          this.write({ type: 'agents', request_id: requestId, agents: [...this.turnAgents.values()] });
+        }
+
         this.write({
           type: 'tool_result',
           request_id: requestId,

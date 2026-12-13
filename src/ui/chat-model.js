@@ -20,6 +20,7 @@ export class ChatModel {
   #openThinking = null;
   #toolById = new Map();
   #askById = new Map();
+  #agentsId = null;
   #afterTurnText = '';
 
   get messages() {
@@ -40,6 +41,7 @@ export class ChatModel {
         this.#afterTurnText = '';
         this.#openText = null;
         this.#openThinking = null;
+        this.#agentsId = null;
         {
           const message = { id: nextId('user'), kind: 'text', role: 'user', text: event.prompt ?? '' };
           this.#messages.push(message);
@@ -138,6 +140,64 @@ export class ChatModel {
         };
         Object.assign(ask, patch);
         return [{ op: 'update', id: ask.id, patch }];
+      }
+
+      case 'plan.updated': {
+        const actions = this.#closeOpen();
+        // claw-messages 的 plan.steps 是字符串数组；带状态的是 progress。
+        const message = {
+          id: nextId('plan'),
+          kind: 'plan',
+          title: event.title ?? '任务计划',
+          steps: (event.steps ?? []).map((step) => (typeof step === 'string' ? step : step.text)).filter(Boolean),
+        };
+        this.#messages.push(message);
+        actions.push({ op: 'append', message });
+        return actions;
+      }
+
+      case 'progress.updated': {
+        const message = { id: nextId('progress'), kind: 'progress', title: event.title ?? '任务进度', steps: event.steps ?? [] };
+        this.#messages.push(message);
+        return [{ op: 'append', message }];
+      }
+
+      case 'artifact.created': {
+        const message = {
+          id: nextId('artifact'),
+          kind: 'artifact',
+          name: event.name ?? String(event.path ?? '').split(/[\\/]/).pop() ?? '产物',
+          meta: event.action === 'edit' ? '编辑' : '写入',
+        };
+        this.#messages.push(message);
+        return [{ op: 'append', message }];
+      }
+
+      case 'agents.updated': {
+        const agents = event.agents ?? [];
+        if (this.#agentsId) {
+          const existing = this.#messages.find((item) => item.id === this.#agentsId);
+          if (existing) {
+            existing.agents = agents;
+            return [{ op: 'update', id: existing.id, patch: { agents } }];
+          }
+        }
+        const message = { id: nextId('agents'), kind: 'agents', title: '子代理', agents };
+        this.#messages.push(message);
+        this.#agentsId = message.id;
+        return [{ op: 'append', message }];
+      }
+
+      case 'turn.summary': {
+        const message = {
+          id: nextId('summary'),
+          kind: 'summary',
+          title: event.title ?? '本轮总结',
+          stats: event.stats ?? [],
+          files: event.files ?? [],
+        };
+        this.#messages.push(message);
+        return [{ op: 'append', message }];
       }
 
       case 'turn.ended': {

@@ -16,6 +16,10 @@ Claw 核心与 `claw-runtime`（跑在 DSH profile 里的插件）之间唯一�
 | `thinking` | `request_id, content` | 推理增量 |
 | `tool_call` | `request_id, call_id, name, arguments` | arguments 是 JSON **字符串**（与 DSH 一致） |
 | `tool_result` | `request_id, call_id, name, output, is_error` | 工具结束 |
+| `plan` | `request_id, title, steps[]{text,state}` | todo 类工具首次出现，渲染成计划卡 |
+| `progress` | `request_id, title, steps[]{text,state}` | 同一轮后续的 todo 更新 |
+| `artifact` | `request_id, path, name, action` | write/edit 成功后产出的文件 |
+| `agents` | `request_id, agents[]{id,name,state,task}` | 子代理列表，随状态更新整帧重发 |
 | `usage` | `request_id, provider?, model?, input_tokens, output_tokens, cache_read_tokens?, cache_write_tokens?` | 用量 |
 | `approval` | `request_id, approval_id, call_id, tool, summary, options[]` | 需要用户决定；runtime 阻塞等待 `approval_reply` |
 | `models` | `providers[]{provider, name, models[]{id, name, reasoning_options[]}}` | 模型目录，响应 `models` 命令 |
@@ -57,10 +61,17 @@ Claw 核心与 `claw-runtime`（跑在 DSH profile 里的插件）之间唯一�
 | `thinking` | `reasoning.delta` |
 | `tool_call` | `tool.started` |
 | `tool_result` | `tool.finished` |
+| `plan` | `plan.updated` |
+| `progress` | `progress.updated` |
+| `artifact` | `artifact.created` |
+| `agents` | `agents.updated` |
 | `usage` | `usage.reported` |
 | `approval` | `approval.requested` |
 | `result` | `turn.ended` |
 | `protocol_error` | `run.failed` |
+
+核心另外自产 `turn.summary`（轮次结束前的统计卡：耗时 / 工具次数 / token / 产物清单），
+不属于线协议，但同样落盘、同样参与回放。
 
 UI 只订阅右列；换内核时右列不变。
 
