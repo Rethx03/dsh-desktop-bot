@@ -187,7 +187,8 @@ async function refreshConversations() {
   const body = await api('/api/conversations');
   const list = $('conv-list');
   list.innerHTML = '';
-  for (const conversation of body.conversations) {
+  const conversations = sortConversations(body.conversations);
+  for (const conversation of conversations) {
     const button = document.createElement('button');
     button.type = 'button';
     button.className = `conv${conversation.id === activeConversationId ? ' is-active' : ''}`;
@@ -201,6 +202,11 @@ async function refreshConversations() {
     empty.textContent = '还没有对话';
     list.appendChild(empty);
   }
+}
+
+/** 最近的会话在前；列表和默认打开都用这个顺序。 */
+function sortConversations(conversations) {
+  return [...conversations].sort((a, b) => String(b.createdAt ?? '').localeCompare(String(a.createdAt ?? '')));
 }
 
 async function openConversation(id) {
@@ -391,6 +397,18 @@ function wireSettings() {
       $('check-result').textContent = `失败：${error.message}`;
     }
   });
+  $('workspace-change').addEventListener('click', async () => {
+    if (!window.clawShell?.chooseDirectory) {
+      setStatus('当前环境不支持选择目录');
+      return;
+    }
+    const picked = await window.clawShell.chooseDirectory();
+    if (!picked) return;
+    await api('/api/settings', { method: 'PUT', body: JSON.stringify({ workspace: picked }) });
+    state.workspace = picked;
+    $('workspace-path').textContent = picked;
+    setStatus('工作区已切换，新对话生效');
+  });
   for (const button of document.querySelectorAll('[data-avatar-state]')) {
     button.addEventListener('click', () => avatar?.setState(button.dataset.avatarState));
   }
@@ -433,7 +451,7 @@ async function boot() {
   wireShell();
   ensureStream();
   await refreshConversations();
-  const first = state.conversations[0];
+  const first = sortConversations(state.conversations)[0];
   if (first) await openConversation(first.id);
   if (!new URLSearchParams(location.search).has('noevents')) connectEvents();
 

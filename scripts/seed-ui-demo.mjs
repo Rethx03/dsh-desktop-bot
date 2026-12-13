@@ -28,7 +28,8 @@ core.onEvent('*', (event) => {
   }, 400);
 });
 
-const conversation = await core.createConversation({ title: '整理今天的日程', cwd: repoRoot });
+const workspace = server.settings().workspace;
+const conversation = await core.createConversation({ title: '整理今天的日程', cwd: workspace });
 const turn = core.send(conversation.id, '帮我把今天的安排整理成三条，每条不超过 12 个字。');
 const outcome = await turn.result;
 

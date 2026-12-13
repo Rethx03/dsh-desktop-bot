@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { mkdir, writeFile } from 'node:fs/promises';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, '..', '..');
@@ -233,4 +234,61 @@ test('工作台 API：问答卡交互', async (t) => {
 
   const finished = await waitFor(base, conversation.id, (event) => event.kind === 'turn.ended');
   assert.equal(finished.find((event) => event.kind === 'turn.ended').text, '你选了 方案 B。');
+});
+
+test('工作区默认在仓库外，且可以切换', async (t) => {
+  const { base } = await startServer(t, { port: 8809 });
+  const state = await getJson(base, '/api/state');
+  assert.ok(path.isAbsolute(state.workspace));
+  assert.ok(!state.workspace.startsWith(repoRoot), '工作区不能落在源码仓库里');
+
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'claw-workspace-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await getJson(base, '/api/settings', {
+    method: 'PUT',
+    body: JSON.stringify({ workspace: dir }),
+  });
+
+  const { conversation } = await getJson(base, '/api/conversations', {
+    method: 'POST',
+    body: JSON.stringify({ title: 'workspace-probe' }),
+  });
+  assert.equal(conversation.cwd, dir);
+});
+
+test('源码仓库里的旧会话拒绝执行（防止 agent 改源码）', async (t) => {
+  const dataDir = await mkdtemp(path.join(os.tmpdir(), 'claw-legacy-'));
+  t.after(() => rm(dataDir, { recursive: true, force: true }));
+  await mkdir(path.join(dataDir, 'conversations'), { recursive: true });
+  await writeFile(
+    path.join(dataDir, 'conversations', 'index.json'),
+    JSON.stringify({
+      version: 1,
+      conversations: [
+        {
+          id: 'conv-legacy',
+          title: 'legacy',
+          cwd: repoRoot,
+          sessionId: null,
+          state: 'idle',
+          sessionLost: false,
+          turnCount: 0,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        },
+      ],
+    }),
+    'utf8',
+  );
+
+  const { base } = await startServer(t, { port: 8810, mock: true, dataDir });
+
+  const response = await fetch(`${base}/api/turn`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ conversationId: 'conv-legacy', text: '改点东西' }),
+  });
+  assert.equal(response.status, 409);
+  const body = await response.json();
+  assert.match(body.error, /源码仓库/);
 });

@@ -10,7 +10,7 @@
  * 用 CJS 写主进程：Electron 的 ESM main 对 'electron' 的解析不稳定（会被
  * node_modules/electron 的启动器包截胡），require('electron') 才是内置模块。
  */
-const { app, BrowserWindow, ipcMain } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog } = require('electron');
 const path = require('node:path');
 const { writeFile } = require('node:fs/promises');
 const { pathToFileURL } = require('node:url');
@@ -66,6 +66,13 @@ async function boot() {
     else window.maximize();
   });
   ipcMain.on('win:close', () => window?.close());
+  ipcMain.handle('dialog:choose-directory', async () => {
+    const result = await dialog.showOpenDialog(window, {
+      title: '选择工作区目录',
+      properties: ['openDirectory', 'createDirectory'],
+    });
+    return result.canceled ? null : result.filePaths[0];
+  });
 
   window.once('ready-to-show', () => window?.show());
   window.on('closed', () => { window = null; });

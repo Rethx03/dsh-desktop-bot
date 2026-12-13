@@ -53,6 +53,9 @@ $env:CLAW_MOCK='1'; & $node app/server.mjs   # mock 链路，不调模型
 页面里已有：claw-messages 消息流（含审批卡）、blobmark 头像、设置五页（形象/常规/连接/权限/关于）、
 会话列表与重放、自发反馈开关。
 
+agent 的工作区默认是 `~/ClawWorkspace`，**不在源码仓库里**；设置 → 权限 → 工作区可以改，
+新对话生效（已有对话沿用创建时的目录）。
+
 ```js
 import { ClawCore, ConversationStore, resolveLaunch } from './src/core/index.js';
 

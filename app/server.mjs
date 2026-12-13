@@ -14,6 +14,7 @@
 import { createServer } from 'node:http';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { ClawCore, ConversationStore, resolveLaunch } from '../src/core/index.js';
@@ -29,6 +30,8 @@ const DEFAULT_SETTINGS = {
   model: null,
   selfFeedback: { enabled: true },
   avatar: { preset: 'classic' },
+  // agent 的工作目录和源码仓库分开：默认放用户目录，可在设置里改。
+  workspace: path.join(os.homedir(), 'ClawWorkspace'),
 };
 
 const MIME = {
@@ -43,6 +46,11 @@ const MIME = {
 function json(res, status, body) {
   res.writeHead(status, { 'content-type': 'application/json; charset=utf-8' });
   res.end(JSON.stringify(body));
+}
+
+function isInside(parent, child) {
+  const relative = path.relative(parent, child);
+  return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
 }
 
 async function readBody(req) {
@@ -80,6 +88,10 @@ export async function startServer(options = {}) {
   }
 
   const settings = await loadSettings();
+  if (typeof settings.workspace !== 'string' || settings.workspace.trim() === '') {
+    settings.workspace = DEFAULT_SETTINGS.workspace;
+  }
+  await mkdir(settings.workspace, { recursive: true });
   const store = await new ConversationStore(path.join(dataDir, 'conversations')).init();
   const launch = mockMode
     ? {
@@ -129,7 +141,7 @@ export async function startServer(options = {}) {
       pendingQuestions: core.pendingQuestions(),
       selfFeedback: core.getSelfFeedback(),
       mock: mockMode,
-      workspace: repoRoot,
+    workspace: settings.workspace,
     };
   }
 
@@ -158,7 +170,7 @@ export async function startServer(options = {}) {
       }
       if (pathname === '/api/conversations' && req.method === 'POST') {
         const body = await readBody(req);
-        const conversation = await core.createConversation({ title: body.title ?? '新对话', cwd: body.cwd ?? repoRoot });
+        const conversation = await core.createConversation({ title: body.title ?? '新对话', cwd: body.cwd ?? settings.workspace });
         return json(res, 201, { conversation });
       }
       const eventsMatch = pathname.match(/^\/api\/conversations\/([^/]+)\/events$/);
@@ -170,6 +182,9 @@ export async function startServer(options = {}) {
         const conversation = core.getConversation(body.conversationId);
         if (!conversation) return json(res, 404, { error: 'unknown conversation' });
         if (conversation.sessionLost) return json(res, 409, { error: 'session lost' });
+        if (isInside(repoRoot, conversation.cwd)) {
+          return json(res, 409, { error: '这个会话的工作区在源码仓库里，已停用；请在新工作区开一个新对话' });
+        }
         try {
           const turn = core.send(conversation.id, body.text, {
             model: settings.model,
@@ -199,6 +214,14 @@ export async function startServer(options = {}) {
           settings.model = { provider: patch.model.provider, id: patch.model.id };
         }
         if (patch.avatar?.preset) settings.avatar = { preset: String(patch.avatar.preset) };
+        if (typeof patch.workspace === 'string' && path.isAbsolute(patch.workspace)) {
+          const next = path.resolve(patch.workspace);
+          if (isInside(repoRoot, next)) {
+            return json(res, 400, { error: '工作区不能放在源码仓库里' });
+          }
+          settings.workspace = next;
+          await mkdir(settings.workspace, { recursive: true });
+        }
         if (patch.selfFeedback) {
           settings.selfFeedback = core.setSelfFeedback({
             enabled: patch.selfFeedback.enabled,
