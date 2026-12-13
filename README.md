@@ -14,21 +14,44 @@ Claw 是一个桌面助手；它不自己养 agent 内核，而是把 DeepSeek H
 
 ```
 src/protocol/     线协议：命令构造、帧解析、事件翻译（唯一协议真相源）
-src/core/         传输层：RuntimeClient（起停进程、握手、关联请求、超时收敛）
+src/core/         client（传输层）/ store（产品态）/ claw-core（UI 门面）
 runtime/          DSH profile bundle：热进程 JSONL 服务端
-scripts/          安装 profile、真实链路 e2e
-test/             单元测试（协议）+ 集成测试（client × mock runtime）
+scripts/          安装 profile、真实链路 e2e、核心级 e2e
+test/             单元测试（协议/存储）+ 集成测试（client、core × mock runtime）
 docs/PROTOCOL.md  线协议规格
 docs/test-rounds/ 每轮测试记录（审计用）
 ```
 
 ## 已跑通
 
-- ✅ 热进程：一个 runtime 进程连续处理多轮，第二轮不再冷启动
+- ✅ 热进程：一个 runtime 进程连续处理多轮，第二轮不再冷启动（~780ms vs ~3.3s）
 - ✅ 会话续接：Claw 生成 `session_id`，runtime 依据存在性 create / resume
 - ✅ 真实工具调用：模型调用 `write` 工具落盘，帧里能看到 `tool_call` / `tool_result`
 - ✅ 失败显形：resume 被拒、进程崩溃、握手超时、非法帧都有明确错误码，不静默降级
-- ✅ 确定性测试：18 个用例跑在 mock runtime 上，不花钱、不碰系统文件
+- ✅ UI 门面：会话存储、串行调度、状态机（idle/running/broken/failed）、事件订阅
+- ✅ 确定性测试：32 个用例跑在 mock runtime 上，不花钱、不碰系统文件
+
+## UI 怎么接
+
+```js
+import { ClawCore, ConversationStore, resolveLaunch } from './src/core/index.js';
+
+const store = await new ConversationStore(dataDir).init();
+const core = await ClawCore.create({ store, launch: resolveLaunch() });
+await core.start();
+
+const conversation = await core.createConversation({ title: '新对话', cwd: workspace });
+core.onEvent(conversation.id, (event) => render(event));   // turn.started / assistant.delta / tool.* / turn.ended
+
+const { turnId, result } = core.send(conversation.id, '你好', { model });
+const outcome = await result;    // { ok, status, sessionId, text, error }
+
+core.cancel(conversation.id);    // 停止按钮
+await core.close();
+```
+
+事件词表见 `docs/PROTOCOL.md` 的翻译表；核心额外产出 `turn.started`、`turn.ended`、
+`session.lost`、`approval.decided`。
 
 ## 快速开始
 
@@ -45,6 +68,9 @@ $node = "$env:LOCALAPPDATA\Programs\DeepSeek Harness\resources\runtime\primary-r
 
 # 3. 真实链路（会调用模型，约 6 秒）
 & $node scripts/e2e-real-runtime.mjs --report docs/test-rounds/artifacts/e2e-latest.json
+
+# 4. 走 Claw 核心门面的真实链路（UI 接入路径）
+& $node scripts/e2e-core.mjs --report docs/test-rounds/artifacts/core-e2e-latest.json
 ```
 
 真实链路默认用 `deepseek-account` + `deepseek-flash`（复用桌面端登录态）。
@@ -54,7 +80,7 @@ $node = "$env:LOCALAPPDATA\Programs\DeepSeek Harness\resources\runtime\primary-r
 
 | 边界 | 现状 | 下一步 |
 |---|---|---|
-| 审批 | 协议有 `approval` 帧与 `approval_reply`，runtime 尚未注册 answerer，能力位为 `false` | 接 DSH `ctx.approval` |
+| 审批 | 核心侧 allow / deny / 超时三条路径就绪；runtime 尚未注册 answerer，能力位为 `false` | 接 DSH `ctx.approval` |
 | 并发 | 单进程单轮，第二个 `execute` 回 `CLAW_BUSY` | 多会话调度 |
 | 模型 | 必须由 host 显式传入；runtime 不猜默认值 | 模型目录 + 选择器 |
 | 追问卡 | 协议未定义 | 与审批同一套桥 |

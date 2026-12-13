@@ -227,25 +227,44 @@ export class RuntimeClient {
       settle = resolve;
     });
 
-    const timer = turnTimeoutMs > 0
-      ? setTimeout(() => {
-          this.#emit({ kind: 'run.failed', code: ERROR_CODES.TURN_TIMEOUT, message: `turn exceeded ${turnTimeoutMs}ms`, from: 'timeout', requestId });
-          this.#finish(ERROR_CODES.TURN_TIMEOUT, requestId, `turn exceeded ${turnTimeoutMs}ms`);
-        }, turnTimeoutMs)
-      : null;
+    // 所有收尾路径（正常、超时、崩溃、写失败）都走这一个 finish，
+    // 保证定时器和监听器一定被清理——否则事件循环会被挂住。
+    let settled = false;
+    let unsubscribe = () => {};
+    let timer = null;
+    const finish = (outcome) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      unsubscribe();
+      if (this.#active?.requestId === requestId) this.#active = null;
+      settle(outcome);
+    };
 
-    const unsubscribe = this.onEvent((event) => {
+    if (turnTimeoutMs > 0) {
+      timer = setTimeout(() => {
+        this.#emit({ kind: 'run.failed', code: ERROR_CODES.TURN_TIMEOUT, message: `turn exceeded ${turnTimeoutMs}ms`, from: 'timeout', requestId });
+        finish({
+          ok: false,
+          status: RESULT_STATUS.FAILED,
+          sessionId: null,
+          text: '',
+          stopReason: null,
+          resumeRejected: false,
+          error: { code: ERROR_CODES.TURN_TIMEOUT, message: `turn exceeded ${turnTimeoutMs}ms` },
+          events,
+        });
+      }, turnTimeoutMs);
+    }
+
+    this.#active = { requestId, events, finish };
+
+    unsubscribe = this.onEvent((event) => {
       if (event.requestId !== requestId) return;
       events.push(event);
-      if (event.kind === 'turn.ended') {
-        if (timer) clearTimeout(timer);
-        unsubscribe();
-        this.#active = null;
-        settle(this.#toOutcome(event, events));
-      }
+      if (event.kind === 'turn.ended') finish(this.#toOutcome(event, events));
     });
 
-    this.#active = { requestId, finish: settle, events };
     const command = buildExecute({
       requestId,
       sessionId,
@@ -256,7 +275,16 @@ export class RuntimeClient {
       approvalPolicy,
     });
     if (!this.send(command)) {
-      this.#finish(ERROR_CODES.RUNTIME_EXIT, requestId, 'runtime stdin is not writable');
+      finish({
+        ok: false,
+        status: RESULT_STATUS.FAILED,
+        sessionId: null,
+        text: '',
+        stopReason: null,
+        resumeRejected: false,
+        error: { code: ERROR_CODES.RUNTIME_EXIT, message: 'runtime stdin is not writable' },
+        events,
+      });
     }
 
     return {
@@ -274,7 +302,6 @@ export class RuntimeClient {
   #finish(code, requestId, message) {
     const active = this.#active;
     if (!active || active.requestId !== requestId) return;
-    this.#active = null;
     active.finish({
       ok: false,
       status: RESULT_STATUS.FAILED,

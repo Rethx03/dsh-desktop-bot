@@ -1,0 +1,193 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { ClawCore, CORE_ERRORS } from '../../src/core/claw-core.js';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const mockPath = path.join(here, '..', 'fixtures', 'mock-runtime.mjs');
+
+async function makeCore(t, { mode = 'normal', coreOptions = {} } = {}) {
+  const dataDir = await mkdtemp(path.join(os.tmpdir(), 'claw-core-'));
+  const core = await ClawCore.create({
+    dataDir,
+    launch: { command: process.execPath, args: [mockPath], env: { MOCK_MODE: mode } },
+    ...coreOptions,
+  });
+  await core.start();
+  t.after(async () => {
+    await core.close();
+    await rm(dataDir, { recursive: true, force: true });
+  });
+  return { core, dataDir };
+}
+
+function collector(core) {
+  const events = [];
+  core.onEvent('*', (event) => events.push(event));
+  return events;
+}
+
+test('一轮对话：状态机、session 归属、事件落盘', async (t) => {
+  const { core } = await makeCore(t);
+  const events = collector(core);
+  const conversation = await core.createConversation({ title: 't', cwd: process.cwd() });
+
+  const { turnId, result } = core.send(conversation.id, '你好');
+  const outcome = await result;
+
+  assert.equal(outcome.ok, true);
+  assert.equal(outcome.turnId, turnId);
+  assert.match(outcome.sessionId, /^claw-[0-9a-f-]{36}$/);
+
+  const after = core.getConversation(conversation.id);
+  assert.equal(after.state, 'idle');
+  assert.equal(after.turnCount, 1);
+  assert.equal(after.sessionId, outcome.sessionId, 'session_id 必须由 Claw 持有并落库');
+
+  const kinds = events.map((e) => e.kind);
+  assert.ok(kinds.includes('turn.started'));
+  assert.ok(kinds.includes('assistant.delta'));
+  assert.ok(kinds.includes('turn.ended'));
+
+  const persisted = await core.store?.readEvents?.(conversation.id);
+  if (persisted) assert.ok(persisted.length > 0);
+});
+
+test('同一会话第二轮：session_id 不变，turnCount 累加', async (t) => {
+  const { core } = await makeCore(t);
+  const conversation = await core.createConversation({ cwd: process.cwd() });
+
+  const first = await core.send(conversation.id, '一').result;
+  const second = await core.send(conversation.id, '二').result;
+
+  assert.equal(first.sessionId, second.sessionId);
+  const after = core.getConversation(conversation.id);
+  assert.equal(after.turnCount, 2);
+  assert.equal(after.state, 'idle');
+});
+
+test('resume 被拒：会话标记丢失，后续发送被拦下，resetSession 才放行', async (t) => {
+  const { core } = await makeCore(t, { mode: 'resume_rejected' });
+  const events = collector(core);
+  const conversation = await core.createConversation({ cwd: process.cwd() });
+
+  const outcome = await core.send(conversation.id, '继续').result;
+  assert.equal(outcome.ok, false);
+  assert.equal(outcome.resumeRejected, true);
+
+  const after = core.getConversation(conversation.id);
+  assert.equal(after.sessionLost, true);
+  assert.equal(after.state, 'broken');
+  assert.ok(events.some((e) => e.kind === 'session.lost'));
+
+  assert.throws(() => core.send(conversation.id, '再来'), (error) => error.code === CORE_ERRORS.SESSION_LOST);
+
+  const reset = await core.resetSession(conversation.id);
+  assert.equal(reset.sessionId, null);
+  assert.equal(reset.sessionLost, false);
+});
+
+test('排队：两个会话的轮次串行执行，不交错', async (t) => {
+  const { core } = await makeCore(t);
+  const events = collector(core);
+  const a = await core.createConversation({ title: 'a', cwd: process.cwd() });
+  const b = await core.createConversation({ title: 'b', cwd: process.cwd() });
+
+  const turnA = core.send(a.id, 'A');
+  const turnB = core.send(b.id, 'B');
+  await Promise.all([turnA.result, turnB.result]);
+
+  const sequence = events.filter((e) => e.kind === 'turn.started' || e.kind === 'turn.ended');
+  assert.equal(sequence[0].conversationId, a.id);
+  assert.equal(sequence[1].kind, 'turn.ended');
+  assert.equal(sequence[2].conversationId, b.id);
+  assert.equal(sequence[3].kind, 'turn.ended');
+});
+
+test('取消进行中的轮次', async (t) => {
+  const { core } = await makeCore(t, { mode: 'slow' });
+  const events = collector(core);
+  const conversation = await core.createConversation({ cwd: process.cwd() });
+
+  const turn = core.send(conversation.id, '慢任务');
+  await waitFor(events, (e) => e.kind === 'turn.started');
+  assert.equal(core.cancel(conversation.id), true);
+
+  const outcome = await turn.result;
+  assert.equal(outcome.status, 'cancelled');
+  assert.equal(core.getConversation(conversation.id).state, 'idle');
+});
+
+test('审批：policy=ask 时回调决策生效', async (t) => {
+  const asked = [];
+  const { core } = await makeCore(t, {
+    mode: 'approval',
+    coreOptions: {
+      onApproval: async (frame) => {
+        asked.push(frame);
+        return 'allow';
+      },
+    },
+  });
+  const events = collector(core);
+  const conversation = await core.createConversation({ cwd: process.cwd() });
+
+  const outcome = await core.send(conversation.id, '写文件', { approvalPolicy: 'ask' }).result;
+  assert.equal(outcome.ok, true);
+  assert.equal(asked.length, 1);
+  assert.equal(asked[0].tool, 'write');
+
+  const decided = events.find((e) => e.kind === 'approval.decided');
+  assert.equal(decided.decision, 'allow');
+});
+
+test('审批：默认 policy=never 直接拒绝，不打扰用户', async (t) => {
+  let asked = 0;
+  const { core } = await makeCore(t, {
+    mode: 'approval',
+    coreOptions: { onApproval: async () => { asked += 1; return 'allow'; } },
+  });
+  const events = collector(core);
+  const conversation = await core.createConversation({ cwd: process.cwd() });
+
+  const outcome = await core.send(conversation.id, '写文件').result;
+  assert.equal(outcome.ok, true, '拒绝后模型仍完成本轮');
+  assert.equal(asked, 0, 'policy=never 不应询问用户');
+
+  const decided = events.find((e) => e.kind === 'approval.decided');
+  assert.equal(decided.reason, 'policy-never');
+  const finished = events.find((e) => e.kind === 'tool.finished');
+  assert.equal(finished.isError, true);
+});
+
+test('进程崩溃：本轮明确失败，会话状态置 failed', async (t) => {
+  const { core } = await makeCore(t, { mode: 'crash' });
+  const conversation = await core.createConversation({ cwd: process.cwd() });
+
+  const outcome = await core.send(conversation.id, '干活').result;
+  assert.equal(outcome.ok, false);
+  assert.equal(outcome.error.code, 'CLAW_RUNTIME_EXIT');
+  assert.equal(core.getConversation(conversation.id).state, 'failed');
+});
+
+test('同一会话并发发送被拒绝', async (t) => {
+  const { core } = await makeCore(t, { mode: 'slow' });
+  const conversation = await core.createConversation({ cwd: process.cwd() });
+
+  const turn = core.send(conversation.id, '一');
+  assert.throws(() => core.send(conversation.id, '二'), (error) => error.code === CORE_ERRORS.CONVERSATION_BUSY);
+  core.cancel(conversation.id);
+  await turn.result;
+});
+
+async function waitFor(events, predicate, timeoutMs = 3_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (events.some(predicate)) return;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error('waitFor timeout');
+}

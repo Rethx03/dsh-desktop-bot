@@ -1,0 +1,80 @@
+{
+  "at": "2026-12-13T12:27:54.102Z",
+  "bootMs": 1975,
+  "turn1Ms": 3365,
+  "turn2Ms": 781,
+  "conversation": {
+    "id": "conv-4017b71a-750a-4fd8-a62a-08a26b74fea5",
+    "title": "e2e",
+    "cwd": "D:\\workspace\\dsh-desktop-bot\\dsh-desktop-bot\\.e2e-workspace",
+    "sessionId": "claw-898f8075-1ebf-4e77-b604-15c04adb88b5",
+    "state": "idle",
+    "sessionLost": false,
+    "turnCount": 2,
+    "createdAt": "2026-12-13T12:27:49.619Z",
+    "updatedAt": "2026-12-13T12:27:53.767Z"
+  },
+  "persistedEvents": 36,
+  "checks": [
+    {
+      "name": "第 1 轮完成",
+      "ok": true,
+      "detail": "completed "
+    },
+    {
+      "name": "session 由 Claw 生成",
+      "ok": true,
+      "detail": "claw-898f8075-1ebf-4e77-b604-15c04adb88b5"
+    },
+    {
+      "name": "第 1 轮后会话 idle 且 turnCount=1",
+      "ok": true,
+      "detail": "idle/1"
+    },
+    {
+      "name": "有工具调用事件",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "工作目录出现产物",
+      "ok": true,
+      "detail": "core-notes.md"
+    },
+    {
+      "name": "第 2 轮完成",
+      "ok": true,
+      "detail": "completed "
+    },
+    {
+      "name": "两轮同一 session",
+      "ok": true,
+      "detail": "claw-898f8075-1ebf-4e77-b604-15c04adb88b5 / claw-898f8075-1ebf-4e77-b604-15c04adb88b5"
+    },
+    {
+      "name": "记得上一轮文件名",
+      "ok": true,
+      "detail": "core-notes.md"
+    },
+    {
+      "name": "第 2 轮更快（热进程）",
+      "ok": true,
+      "detail": "781ms vs 3365ms"
+    },
+    {
+      "name": "第 2 轮后 turnCount=2",
+      "ok": true,
+      "detail": "2"
+    },
+    {
+      "name": "事件已落盘",
+      "ok": true,
+      "detail": "36 条"
+    },
+    {
+      "name": "会话列表可读",
+      "ok": true,
+      "detail": ""
+    }
+  ]
+}

@@ -4,7 +4,5 @@ node_modules/
 # 测试/运行产生的临时目录
 .tmp/
 .e2e-workspace/
+.e2e-data/
 *.log
-
-# 审计报告里的环境快照（可选保留，按需取消注释）
-# docs/test-rounds/artifacts/

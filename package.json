@@ -8,10 +8,11 @@
     "node": ">=22"
   },
   "scripts": {
-    "test": "node --test \"test/unit/*.test.mjs\" \"test/integration/*.test.mjs\"",
+    "test": "node --test --test-timeout=30000 \"test/unit/*.test.mjs\" \"test/integration/*.test.mjs\"",
     "test:unit": "node --test \"test/unit/*.test.mjs\"",
-    "test:integration": "node --test \"test/integration/*.test.mjs\"",
+    "test:integration": "node --test --test-timeout=30000 \"test/integration/*.test.mjs\"",
     "e2e": "node scripts/e2e-real-runtime.mjs",
+    "e2e:core": "node scripts/e2e-core.mjs",
     "profile:install": "node scripts/install-profile.mjs"
   }
 }

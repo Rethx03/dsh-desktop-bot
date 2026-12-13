@@ -1,0 +1,352 @@
+/**
+ * ClawCore —— 面向工作区 UI 的门面。
+ *
+ * 它负责四件事，且只负责这四件事：
+ *   1. 会话所有权：session_id 由 Claw 生成并持有；
+ *   2. 调度：同一时刻只有一轮在跑，其余排队（runtime 单并发）；
+ *   3. 产品态：状态机 + 事件投影落盘；
+ *   4. 失败显形：resume 被拒/进程崩溃/超时都变成明确错误，绝不静默新开会话。
+ *
+ * UI 只需要：create / send / cancel / onEvent / list。
+ */
+import { randomUUID } from 'node:crypto';
+
+export const CORE_ERRORS = Object.freeze({
+  CLOSED: 'CLAW_CORE_CLOSED',
+  CONVERSATION_BUSY: 'CLAW_CONVERSATION_BUSY',
+  UNKNOWN_CONVERSATION: 'CLAW_UNKNOWN_CONVERSATION',
+  SESSION_LOST: 'CLAW_SESSION_LOST',
+  RUNTIME_DOWN: 'CLAW_RUNTIME_DOWN',
+});
+
+function coreError(code, message) {
+  return Object.assign(new Error(message), { code });
+}
+
+export class ClawCore {
+  #store;
+  #clientFactory;
+  #client = null;
+  #onApproval;
+  #approvalTimeoutMs;
+  #turnTimeoutMs;
+  #queue = [];
+  #active = null;
+  #listeners = new Map();
+  #closed = false;
+
+  constructor({
+    store,
+    clientFactory,
+    onApproval = null,
+    approvalTimeoutMs = 300_000,
+    turnTimeoutMs = 600_000,
+  }) {
+    if (!store) throw new Error('ClawCore requires a store');
+    if (typeof clientFactory !== 'function') throw new Error('ClawCore requires a clientFactory');
+    this.#store = store;
+    this.#clientFactory = clientFactory;
+    this.#onApproval = onApproval;
+    this.#approvalTimeoutMs = approvalTimeoutMs;
+    this.#turnTimeoutMs = turnTimeoutMs;
+  }
+
+  /** 便捷构造：store + 默认 RuntimeClient 工厂。 */
+  static async create({ dataDir, store, launch, makeClient, ...options }) {
+    const { ConversationStore } = await import('./store.js');
+    if (!store) {
+      store = new ConversationStore(dataDir);
+    }
+    await store.init();
+
+    let factory = makeClient;
+    if (!factory) {
+      const { RuntimeClient } = await import('./client.js');
+      factory = (handlers) => new RuntimeClient({ ...launch, onApproval: handlers.onApproval });
+    }
+    const core = new ClawCore({ store, clientFactory: factory, ...options });
+    return core;
+  }
+
+  /* ---------------- 生命周期 ---------------- */
+
+  async start() {
+    if (this.#closed) throw coreError(CORE_ERRORS.CLOSED, 'core is closed');
+    if (this.#client?.isAlive) return this.#client;
+    const client = this.#clientFactory({ onApproval: (frame) => this.#handleApproval(frame) });
+    client.onEvent((event) => this.#onClientEvent(event));
+    this.#client = client;
+    const ready = await client.start();
+    await this.#emit({ kind: 'runtime.ready', capabilities: ready.capabilities ?? {} });
+    return client;
+  }
+
+  async restart() {
+    if (this.#closed) throw coreError(CORE_ERRORS.CLOSED, 'core is closed');
+    const previous = this.#client;
+    this.#client = null;
+    if (previous) await previous.close().catch(() => {});
+    return this.start();
+  }
+
+  async close() {
+    if (this.#closed) return;
+    this.#closed = true;
+    const pending = this.#queue.splice(0);
+    for (const job of pending) {
+      job.reject(coreError(CORE_ERRORS.CLOSED, 'core closed before the turn started'));
+    }
+    this.#active = null;
+    if (this.#client) await this.#client.close().catch(() => {});
+  }
+
+  /* ---------------- 会话 ---------------- */
+
+  async createConversation({ title, cwd } = {}) {
+    if (this.#closed) throw coreError(CORE_ERRORS.CLOSED, 'core is closed');
+    return this.#store.createConversation({ title, cwd: cwd ?? process.cwd() });
+  }
+
+  listConversations() {
+    return this.#store.listConversations();
+  }
+
+  getConversation(id) {
+    return this.#store.getConversation(id);
+  }
+
+  /** 会话丢失后，由用户显式选择「重新开始」：换一个新的 session_id。 */
+  async resetSession(conversationId) {
+    const conversation = this.#store.getConversation(conversationId);
+    if (!conversation) throw coreError(CORE_ERRORS.UNKNOWN_CONVERSATION, `unknown conversation: ${conversationId}`);
+    return this.#store.patchConversation(conversationId, {
+      sessionId: null,
+      sessionLost: false,
+      state: 'idle',
+    });
+  }
+
+  /* ---------------- 一轮对话 ---------------- */
+
+  /**
+   * 发起一轮。返回 {turnId, result}：
+   *   - result 在该轮真正结束后 resolve 为 outcome；
+   *   - 事件通过 onEvent(conversationId) 实时推送。
+   */
+  send(conversationId, prompt, { model = null, reasoningEffort = null, approvalPolicy = null } = {}) {
+    if (this.#closed) throw coreError(CORE_ERRORS.CLOSED, 'core is closed');
+    const conversation = this.#store.getConversation(conversationId);
+    if (!conversation) throw coreError(CORE_ERRORS.UNKNOWN_CONVERSATION, `unknown conversation: ${conversationId}`);
+    if (conversation.sessionLost) {
+      throw coreError(CORE_ERRORS.SESSION_LOST, 'this conversation lost its DSH session; call resetSession() to start a new one');
+    }
+    if (typeof prompt !== 'string' || prompt.trim() === '') throw new Error('prompt must be a non-empty string');
+    const queued = this.#queue.some((job) => job.conversationId === conversationId) ||
+      this.#active?.conversationId === conversationId;
+    if (queued) throw coreError(CORE_ERRORS.CONVERSATION_BUSY, 'this conversation already has a running or queued turn');
+
+    const turnId = `turn-${randomUUID()}`;
+    let resolve;
+    let reject;
+    const result = new Promise((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    this.#queue.push({ turnId, conversationId, prompt, model, reasoningEffort, approvalPolicy, resolve, reject });
+    this.#pump();
+    return { turnId, result };
+  }
+
+  /** 取消某会话当前进行中的一轮（排队中的会直接被丢弃）。 */
+  cancel(conversationId) {
+    const queuedIndex = this.#queue.findIndex((job) => job.conversationId === conversationId);
+    if (queuedIndex >= 0) {
+      const [job] = this.#queue.splice(queuedIndex, 1);
+      job.resolve(failedOutcome('cancelled', null, null));
+      return true;
+    }
+    if (this.#active?.conversationId === conversationId) {
+      // 轮次可能还在建会话/落库，requestId 尚未产生：
+      // 先打标记，等 execute 真正发出去后补发 cancel。
+      this.#active.cancelRequested = true;
+      if (this.#active.requestId) this.#client?.cancel(this.#active.requestId);
+      return true;
+    }
+    return false;
+  }
+
+  /* ---------------- 事件 ---------------- */
+
+  onEvent(conversationId, listener) {
+    const key = conversationId ?? '*';
+    if (!this.#listeners.has(key)) this.#listeners.set(key, new Set());
+    this.#listeners.get(key).add(listener);
+    return () => this.#listeners.get(key)?.delete(listener);
+  }
+
+  #emit(event) {
+    const conversationId = event.conversationId ?? this.#active?.conversationId ?? null;
+    const payload = { at: new Date().toISOString(), ...event };
+    for (const listener of this.#listeners.get(conversationId) ?? []) {
+      try {
+        listener(payload);
+      } catch {
+        /* UI 异常不能影响核心 */
+      }
+    }
+    for (const listener of this.#listeners.get('*') ?? []) {
+      try {
+        listener(payload);
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+
+  #onClientEvent(event) {
+    if (event.kind === 'runtime.ready') return;
+    // 传输层的 turn.ended 只是「这一轮结束了」，核心会带着持久化结果
+    // 重新发一次权威的 turn.ended（含 turnId / 会话状态）。这里丢弃，
+    // 否则 UI 会收到两份 turn.ended。
+    if (event.kind === 'turn.ended') return;
+    if (event.kind === 'run.failed' && !this.#active) {
+      this.#emit({ ...event, conversationId: null });
+      return;
+    }
+    const active = this.#active;
+    if (!active || (event.requestId && event.requestId !== active.requestId)) return;
+    const enriched = { ...event, conversationId: active.conversationId, turnId: active.turnId };
+    void this.#store.appendEvent(active.conversationId, enriched).catch(() => {});
+    this.#emit(enriched);
+  }
+
+  async #handleApproval(frame) {
+    const active = this.#active;
+    const policy = active?.approvalPolicy ?? 'never';
+    if (policy === 'never') {
+      this.#emit({ kind: 'approval.decided', conversationId: active?.conversationId, approvalId: frame.approval_id, decision: 'deny', reason: 'policy-never' });
+      return 'deny';
+    }
+    if (!this.#onApproval) {
+      this.#emit({ kind: 'approval.decided', conversationId: active?.conversationId, approvalId: frame.approval_id, decision: 'deny', reason: 'no-handler' });
+      return 'deny';
+    }
+    const decision = await new Promise((resolve) => {
+      const timer = setTimeout(() => resolve({ decision: 'deny', reason: 'timeout' }), this.#approvalTimeoutMs);
+      Promise.resolve()
+        .then(() => this.#onApproval(frame))
+        .then((value) => resolve({ decision: value, reason: 'user' }))
+        .catch(() => resolve({ decision: 'deny', reason: 'handler-error' }))
+        .finally(() => clearTimeout(timer));
+    });
+    this.#emit({
+      kind: 'approval.decided',
+      conversationId: active?.conversationId,
+      approvalId: frame.approval_id,
+      decision: decision.decision,
+      reason: decision.reason,
+    });
+    return decision.decision;
+  }
+
+  /* ---------------- 调度 ---------------- */
+
+  #pump() {
+    if (this.#closed || this.#active) return;
+    const job = this.#queue.shift();
+    if (!job) return;
+    this.#active = job;
+    void this.#run(job)
+      .then((outcome) => {
+        // 先释放 active，再结算：否则调用方在 result 上恢复时
+        // 仍会看到「本会话有一个正在跑的轮次」。
+        this.#active = null;
+        job.resolve(outcome);
+      })
+      .catch((error) => {
+        this.#active = null;
+        job.resolve({ ...failedOutcome('failed', null, { code: error.code ?? 'CLAW_CORE_ERROR', message: error.message }) });
+      })
+      .finally(() => this.#pump());
+  }
+
+  async #run(job) {
+    const { conversationId, turnId, prompt } = job;
+    try {
+      if (!this.#client?.isAlive) {
+        await this.start();
+      }
+      let conversation = this.#store.getConversation(conversationId);
+      if (!conversation) throw coreError(CORE_ERRORS.UNKNOWN_CONVERSATION, `unknown conversation: ${conversationId}`);
+
+      const sessionId = conversation.sessionId ?? `claw-${randomUUID()}`;
+      if (!conversation.sessionId) {
+        conversation = await this.#store.patchConversation(conversationId, { sessionId });
+      }
+      conversation = await this.#store.patchConversation(conversationId, { state: 'running' });
+
+      const started = { kind: 'turn.started', turnId, conversationId, sessionId, prompt };
+      await this.#store.appendEvent(conversationId, started);
+      this.#emit(started);
+
+      const handle = this.#client.execute({
+        sessionId,
+        prompt,
+        cwd: conversation.cwd,
+        model: job.model,
+        reasoningEffort: job.reasoningEffort,
+        approvalPolicy: job.approvalPolicy,
+        turnTimeoutMs: this.#turnTimeoutMs,
+      });
+      job.requestId = handle.requestId;
+      if (job.cancelRequested) this.#client.cancel(handle.requestId);
+      const outcome = await handle.result;
+      job.requestId = null;
+
+      const ended = {
+        kind: 'turn.ended',
+        turnId,
+        conversationId,
+        sessionId,
+        status: outcome.status,
+        ok: outcome.ok,
+        text: outcome.text,
+        stopReason: outcome.stopReason,
+        error: outcome.error,
+        resumeRejected: outcome.resumeRejected,
+      };
+      await this.#store.appendEvent(conversationId, ended);
+      this.#emit(ended);
+
+      if (outcome.resumeRejected) {
+        await this.#store.patchConversation(conversationId, { state: 'broken', sessionLost: true, turnCount: conversation.turnCount + 1 });
+        this.#emit({ kind: 'session.lost', conversationId, sessionId, error: outcome.error });
+      } else {
+        await this.#store.patchConversation(conversationId, {
+          state: outcome.status === 'cancelled' ? 'idle' : outcome.ok ? 'idle' : 'failed',
+          turnCount: conversation.turnCount + 1,
+        });
+      }
+      return { ...outcome, turnId, conversationId };
+    } catch (error) {
+      const ended = {
+        kind: 'turn.ended',
+        turnId,
+        conversationId,
+        status: 'failed',
+        ok: false,
+        text: '',
+        error: { code: error.code ?? 'CLAW_CORE_ERROR', message: error.message },
+        resumeRejected: false,
+      };
+      await this.#store.appendEvent(conversationId, ended).catch(() => {});
+      this.#emit(ended);
+      await this.#store.patchConversation(conversationId, { state: 'failed' }).catch(() => {});
+      return { ...failedOutcome('failed', null, ended.error), turnId, conversationId };
+    }
+  }
+}
+
+function failedOutcome(status, sessionId, error) {
+  return { ok: false, status, sessionId, text: '', stopReason: null, resumeRejected: false, error, events: [] };
+}
