@@ -130,3 +130,19 @@ test('计划 / 进度 / 产物 / 子代理 / 总结 折叠成对应卡片', () =
   assert.deepEqual(summary.stats, ['耗时 1.0s']);
   assert.equal(summary.files[0].path, 'D:\\notes.md');
 });
+
+test('图片与记忆卡片', () => {
+  resetIds();
+  const model = new ChatModel();
+  model.apply({ kind: 'turn.started', turnId: 't1', prompt: 'x' });
+  model.apply({ kind: 'image.created', src: 'data:image/png;base64,AA', caption: '截图' });
+
+  const written = model.apply({ kind: 'memory.written', id: 'mem-1', text: '用户喜欢简洁回答' });
+  assert.equal(written[0].op, 'append');
+  assert.deepEqual(written[0].message, { id: 'mem-1', kind: 'memory', text: '用户喜欢简洁回答' });
+  assert.ok(model.snapshot().some((m) => m.kind === 'image'));
+
+  const removed = model.apply({ kind: 'memory.removed', id: 'mem-1' });
+  assert.deepEqual(removed, [{ op: 'remove', id: 'mem-1' }]);
+  assert.equal(model.snapshot().filter((m) => m.kind === 'memory').length, 0);
+});

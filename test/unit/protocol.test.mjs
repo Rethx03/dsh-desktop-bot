@@ -137,6 +137,14 @@ test('question 帧与 question_reply 命令', () => {
   assert.equal(parseLine('{"v":1,"type":"question","request_id":"r","questions":[]}').ok, false);
 });
 
+test('image 帧', () => {
+  const event = translate({ type: 'image', request_id: 'r', src: 'data:image/png;base64,AA', caption: '截图' });
+  assert.equal(event.kind, 'image.created');
+  assert.equal(event.caption, '截图');
+  assert.equal(parseLine('{"v":1,"type":"image","request_id":"r","src":"data:image/png;base64,AA"}').ok, true);
+  assert.equal(parseLine('{"v":1,"type":"image","request_id":"r"}').ok, false);
+});
+
 test('错误码是稳定契约', () => {
   assert.equal(ERROR_CODES.MISSING_RESULT, 'CLAW_MISSING_RESULT');
   assert.equal(ERROR_CODES.RESUME_REJECTED, 'CLAW_RESUME_REJECTED');

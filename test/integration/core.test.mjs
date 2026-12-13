@@ -5,6 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { ClawCore, CORE_ERRORS } from '../../src/core/claw-core.js';
+import { MemoryStore } from '../../src/core/memory.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const mockPath = path.join(here, '..', 'fixtures', 'mock-runtime.mjs');
@@ -324,6 +325,39 @@ test('问答：手动回答后轮次继续', async (t) => {
   const decided = events.find((event) => event.kind === 'question.decided');
   assert.equal(decided.answered, true);
   assert.deepEqual(core.pendingQuestions(), []);
+});
+
+test('图片：image.created 事件进入事件流', async (t) => {
+  const { core } = await makeCore(t, { mode: 'image' });
+  const events = collector(core);
+  const conversation = await core.createConversation({ cwd: process.cwd() });
+  const outcome = await core.send(conversation.id, '画一张').result;
+  assert.equal(outcome.ok, true);
+  const image = events.find((event) => event.kind === 'image.created');
+  assert.match(image.src, /^data:image\/png;base64,/);
+  assert.equal(image.caption, 'mock 截图');
+});
+
+test('记忆：自发反馈写入记忆，撤销后删除', async (t) => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'claw-mem-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const memoryStore = await new MemoryStore(path.join(dir, 'memories.json')).init();
+
+  const { core } = await makeCore(t, {
+    coreOptions: { selfFeedback: { enabled: true }, memoryStore },
+  });
+  const events = collector(core);
+  const conversation = await core.createConversation({ cwd: process.cwd() });
+  await core.send(conversation.id, '你好').result;
+
+  const written = events.find((event) => event.kind === 'memory.written');
+  assert.ok(written, '小动作产出后应写一条记忆');
+  assert.equal(written.text, '记下：mock 观察。');
+  assert.equal(core.listMemories().length, 1);
+
+  assert.equal(await core.forgetMemory(written.id), true);
+  assert.equal(core.listMemories().length, 0);
+  assert.ok(events.some((event) => event.kind === 'memory.removed' && event.id === written.id));
 });
 
 async function waitForEvent(events, predicate, timeoutMs = 3_000) {

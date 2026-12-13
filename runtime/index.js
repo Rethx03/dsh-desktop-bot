@@ -426,6 +426,32 @@ class StdioServer {
   }
 
   /**
+   * 工具结果里的图片块 → image 帧（data URL）。
+   * 走 ctx.attachments.readImage 读字节；读不到或过大就跳过，不影响本轮。
+   */
+  async emitImages(requestId, content) {
+    const attachments = this.ctx.get('attachments');
+    if (!attachments?.readImage || !Array.isArray(content)) return;
+    for (const block of content) {
+      if (block?.type !== 'image' || !block.attachment) continue;
+      try {
+        const stored = await attachments.readImage(block.attachment);
+        const bytes = stored?.data;
+        if (!bytes || bytes.byteLength === 0 || bytes.byteLength > 4_000_000) continue;
+        const mediaType = block.attachment.mediaType ?? 'image/png';
+        this.write({
+          type: 'image',
+          request_id: requestId,
+          src: `data:${mediaType};base64,${Buffer.from(bytes).toString('base64')}`,
+          caption: block.attachment.name ?? '',
+        });
+      } catch (error) {
+        this.log(`image read failed: ${errorFacts(error, 'IMAGE_READ_FAILED').message}`);
+      }
+    }
+  }
+
+  /**
    * session_id 由 host 生成：
    *   1) 本进程里活着 → 直接复用（热路径）
    *   2) 持久化里有 → resume
@@ -511,6 +537,7 @@ class StdioServer {
       }
       case 'tool/result': {
         const message = event.data.message;
+        void this.emitImages(requestId, message?.content);
         const callId = String(message?.toolCallId ?? message?.content?.[0]?.toolCallId ?? 'unknown');
         const name = event.data.error?.name ?? 'tool';
         const info = this.turnTools.get(callId);

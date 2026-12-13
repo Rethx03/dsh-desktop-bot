@@ -203,6 +203,23 @@ export class ChatModel {
         return actions;
       }
 
+      case 'image.created': {
+        const message = { id: nextId('image'), kind: 'image', src: event.src, caption: event.caption ?? '' };
+        this.#messages.push(message);
+        return [{ op: 'append', message }];
+      }
+
+      case 'memory.written': {
+        const message = { id: event.id, kind: 'memory', text: event.text };
+        this.#messages.push(message);
+        return [{ op: 'append', message }];
+      }
+
+      case 'memory.removed': {
+        this.#messages = this.#messages.filter((item) => item.id !== event.id);
+        return [{ op: 'remove', id: event.id }];
+      }
+
       case 'turn.summary': {
         const message = {
           id: nextId('summary'),

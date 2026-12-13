@@ -57,6 +57,13 @@ function ensureStream(theme = state?.settings?.theme ?? 'light') {
         }).catch((error) => setStatus(`提交选择失败：${error.message}`));
         return;
       }
+      if (action.type === 'memory.undo') {
+        void api('/api/memories/undo', {
+          method: 'POST',
+          body: JSON.stringify({ id: action.item.id }),
+        }).catch((error) => setStatus(`撤销失败：${error.message}`));
+        return;
+      }
       if (action.type === 'action' && action.label === '新开会话') {
         void newConversation();
       }
@@ -114,6 +121,12 @@ function applyActions(actions) {
       const message = model.messages.find((item) => item.id === action.id);
       if (!entry || !message) continue;
       if (entry.node) entry.node = s.update(entry.node, message);
+      continue;
+    }
+    if (action.op === 'remove') {
+      const entry = entryNodes.get(action.id);
+      if (entry?.node) s.remove(entry.node);
+      entryNodes.delete(action.id);
       continue;
     }
   }

@@ -21,6 +21,7 @@ Claw 核心与 `claw-runtime`（跑在 DSH profile 里的插件）之间唯一�
 | `artifact` | `request_id, path, name, action` | write/edit 成功后产出的文件 |
 | `agents` | `request_id, agents[]{id,name,state,task}` | 子代理列表，随状态更新整帧重发 |
 | `question` | `request_id, ask_id, questions[]{id, question, options[]{label,description}, multi_select}` | 模型需要用户选择；runtime 阻塞等待 `question_reply` |
+| `image` | `request_id, src(data URL), caption?` | 工具结果里的图片块，经 `ctx.attachments.readImage` 读出 |
 | `usage` | `request_id, provider?, model?, input_tokens, output_tokens, cache_read_tokens?, cache_write_tokens?` | 用量 |
 | `approval` | `request_id, approval_id, call_id, tool, summary, options[]` | 需要用户决定；runtime 阻塞等待 `approval_reply` |
 | `models` | `providers[]{provider, name, models[]{id, name, reasoning_options[]}}` | 模型目录，响应 `models` 命令 |
@@ -68,6 +69,7 @@ Claw 核心与 `claw-runtime`（跑在 DSH profile 里的插件）之间唯一�
 | `artifact` | `artifact.created` |
 | `agents` | `agents.updated` |
 | `question` | `question.asked` |
+| `image` | `image.created` |
 | `usage` | `usage.reported` |
 | `approval` | `approval.requested` |
 | `result` | `turn.ended` |
@@ -75,6 +77,9 @@ Claw 核心与 `claw-runtime`（跑在 DSH profile 里的插件）之间唯一�
 
 核心另外自产 `turn.summary`（轮次结束前的统计卡：耗时 / 工具次数 / token / 产物清单），
 不属于线协议，但同样落盘、同样参与回放。
+
+核心还会自产 `memory.written` / `memory.removed`：小动作产出的观察写入最小记忆，
+UI 用 memory 卡展示并可撤销。这两类事件同样不在线协议里。
 
 UI 只订阅右列；换内核时右列不变。
 

@@ -234,3 +234,30 @@ test('工作台 API：问答卡交互', async (t) => {
   const finished = await waitFor(base, conversation.id, (event) => event.kind === 'turn.ended');
   assert.equal(finished.find((event) => event.kind === 'turn.ended').text, '你选了 方案 B。');
 });
+
+test('工作台 API：记忆写入与撤销', async (t) => {
+  const { base } = await startServer(t, { port: 8808 });
+  const { conversation } = await getJson(base, '/api/conversations', {
+    method: 'POST',
+    body: JSON.stringify({ title: 'memory-probe' }),
+  });
+  await getJson(base, '/api/turn', {
+    method: 'POST',
+    body: JSON.stringify({ conversationId: conversation.id, text: '你好' }),
+  });
+
+  const events = await waitFor(base, conversation.id, (event) => event.kind === 'memory.written');
+  const written = events.find((event) => event.kind === 'memory.written');
+  assert.ok(written.text.length > 0);
+
+  const { memories } = await getJson(base, '/api/memories');
+  assert.equal(memories.length, 1);
+  assert.equal(memories[0].id, written.id);
+
+  await getJson(base, '/api/memories/undo', {
+    method: 'POST',
+    body: JSON.stringify({ id: written.id }),
+  });
+  const after = await getJson(base, '/api/memories');
+  assert.equal(after.memories.length, 0);
+});

@@ -38,6 +38,7 @@ export const FRAME_TYPES = Object.freeze([
   'artifact',
   'agents',
   'question',
+  'image',
   'usage',
   'approval',
   'models',
@@ -48,7 +49,7 @@ export const FRAME_TYPES = Object.freeze([
 /** host → runtime 的全部命令类型。 */
 export const COMMAND_TYPES = Object.freeze(['execute', 'cancel', 'approval_reply', 'question_reply', 'models', 'shutdown']);
 
-const REQUEST_SCOPED = new Set(['session', 'text', 'thinking', 'tool_call', 'tool_result', 'plan', 'progress', 'artifact', 'agents', 'question', 'usage', 'approval', 'result']);
+const REQUEST_SCOPED = new Set(['session', 'text', 'thinking', 'tool_call', 'tool_result', 'plan', 'progress', 'artifact', 'agents', 'question', 'image', 'usage', 'approval', 'result']);
 
 function isObject(value) {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -165,6 +166,8 @@ function validateFrame(frame) {
       return Array.isArray(frame.agents) ? null : 'agents requires agents[]';
     case 'question':
       return isNonEmptyString(frame.ask_id) && Array.isArray(frame.questions) ? null : 'question requires ask_id and questions[]';
+    case 'image':
+      return isNonEmptyString(frame.src) ? null : 'image requires src';
     case 'approval':
       return isNonEmptyString(frame.approval_id) ? null : 'approval requires approval_id';
     case 'models':
@@ -238,6 +241,8 @@ export function translate(frame) {
           multiSelect: question.multi_select === true || question.multiSelect === true,
         })),
       };
+    case 'image':
+      return { ...base, kind: 'image.created', src: frame.src, caption: frame.caption ?? '' };
     case 'usage':
       return {
         ...base,

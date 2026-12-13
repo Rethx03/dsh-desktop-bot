@@ -166,6 +166,39 @@ async function runTurn(command) {
       return;
     }
 
+    if (mode === 'image') {
+      write({
+        v: 1,
+        type: 'image',
+        request_id: requestId,
+        src: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+        caption: 'mock 截图',
+      });
+      sendResult(requestId, sessionId, 'completed', { output: '图已生成。', stop_reason: 'completed' });
+      return;
+    }
+
+    if (mode === 'media') {
+      write({
+        v: 1,
+        type: 'image',
+        request_id: requestId,
+        src: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+        caption: 'mock 截图',
+      });
+      let afterTurn;
+      if (command.after_turn?.prompt) {
+        write({ v: 1, type: 'text', request_id: requestId, content: '记下：界面截图已生成。', after_turn: true });
+        afterTurn = { status: 'completed', output: '记下：界面截图已生成。' };
+      }
+      sendResult(requestId, sessionId, 'completed', {
+        output: '图已生成。',
+        stop_reason: 'completed',
+        ...(afterTurn === undefined ? {} : { after_turn: afterTurn }),
+      });
+      return;
+    }
+
     const callId = `call-${requestId}`;
     write({
       v: 1,
