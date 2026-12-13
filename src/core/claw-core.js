@@ -35,6 +35,7 @@ export class ClawCore {
   #active = null;
   #listeners = new Map();
   #persistChain = Promise.resolve();
+  #pendingApprovals = new Map();
   #closed = false;
 
   constructor({
@@ -94,6 +95,8 @@ export class ClawCore {
   async close() {
     if (this.#closed) return;
     this.#closed = true;
+    for (const entry of this.#pendingApprovals.values()) entry.settle('deny');
+    this.#pendingApprovals.clear();
     const pending = this.#queue.splice(0);
     for (const job of pending) {
       job.reject(coreError(CORE_ERRORS.CLOSED, 'core closed before the turn started'));
@@ -258,18 +261,9 @@ export class ClawCore {
       this.#emit({ kind: 'approval.decided', conversationId: active?.conversationId, approvalId: frame.approval_id, decision: 'deny', reason: 'policy-never' });
       return 'deny';
     }
-    if (!this.#onApproval) {
-      this.#emit({ kind: 'approval.decided', conversationId: active?.conversationId, approvalId: frame.approval_id, decision: 'deny', reason: 'no-handler' });
-      return 'deny';
-    }
-    const decision = await new Promise((resolve) => {
-      const timer = setTimeout(() => resolve({ decision: 'deny', reason: 'timeout' }), this.#approvalTimeoutMs);
-      Promise.resolve()
-        .then(() => this.#onApproval(frame))
-        .then((value) => resolve({ decision: value, reason: 'user' }))
-        .catch(() => resolve({ decision: 'deny', reason: 'handler-error' }))
-        .finally(() => clearTimeout(timer));
-    });
+    const decision = this.#onApproval
+      ? await this.#decideByHandler(frame)
+      : await this.#waitForManualAnswer(frame.approval_id);
     this.#emit({
       kind: 'approval.decided',
       conversationId: active?.conversationId,
@@ -278,6 +272,51 @@ export class ClawCore {
       reason: decision.reason,
     });
     return decision.decision;
+  }
+
+  #decideByHandler(frame) {
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => resolve({ decision: 'deny', reason: 'timeout' }), this.#approvalTimeoutMs);
+      Promise.resolve()
+        .then(() => this.#onApproval(frame))
+        .then((value) => resolve({ decision: value, reason: 'user' }))
+        .catch(() => resolve({ decision: 'deny', reason: 'handler-error' }))
+        .finally(() => clearTimeout(timer));
+    });
+  }
+
+  /**
+   * 没有审批回调时，把决定权交给 UI：等 answerApproval()，超时按拒绝。
+   * claw-messages 的 ask 卡就是走这条路径。
+   */
+  #waitForManualAnswer(approvalId) {
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        this.#pendingApprovals.delete(approvalId);
+        resolve({ decision: 'deny', reason: 'timeout' });
+      }, this.#approvalTimeoutMs);
+      this.#pendingApprovals.set(approvalId, {
+        settle: (decision, reason = 'user') => {
+          clearTimeout(timer);
+          this.#pendingApprovals.delete(approvalId);
+          resolve({ decision, reason });
+        },
+      });
+    });
+  }
+
+  /** 当前等待用户决定的审批 id 列表。 */
+  pendingApprovals() {
+    return [...this.#pendingApprovals.keys()];
+  }
+
+  /** UI 点了允许/拒绝之后调用；返回是否命中了等待中的审批。 */
+  answerApproval(approvalId, decision) {
+    const entry = this.#pendingApprovals.get(approvalId);
+    if (!entry) return false;
+    if (!['allow', 'allow_session', 'deny'].includes(decision)) return false;
+    entry.settle(decision, 'user');
+    return true;
   }
 
   /* ---------------- 调度 ---------------- */

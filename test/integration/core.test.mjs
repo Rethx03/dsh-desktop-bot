@@ -228,6 +228,47 @@ test('核心暴露模型目录', async (t) => {
   assert.equal(providers[0].models[0].name, 'Mock One');
 });
 
+test('手动审批：无回调时等待 answerApproval（UI 路径）', async (t) => {
+  const { core } = await makeCore(t, { mode: 'approval' });
+  const events = collector(core);
+  const conversation = await core.createConversation({ cwd: process.cwd() });
+
+  const turn = core.send(conversation.id, '写文件', { approvalPolicy: 'ask' });
+  const requested = await waitForEvent(events, (e) => e.kind === 'approval.requested');
+  assert.deepEqual(core.pendingApprovals(), [requested.approvalId]);
+  assert.equal(core.answerApproval('ap-unknown', 'allow'), false);
+  assert.equal(core.answerApproval(requested.approvalId, 'allow'), true);
+
+  const outcome = await turn.result;
+  assert.equal(outcome.ok, true);
+  const decided = events.find((e) => e.kind === 'approval.decided');
+  assert.equal(decided.decision, 'allow');
+  assert.equal(decided.reason, 'user');
+  assert.deepEqual(core.pendingApprovals(), []);
+});
+
+test('手动审批：close 时未决审批收敛为拒绝', async (t) => {
+  const { core } = await makeCore(t, { mode: 'approval' });
+  const events = collector(core);
+  const conversation = await core.createConversation({ cwd: process.cwd() });
+  const turn = core.send(conversation.id, '写文件', { approvalPolicy: 'ask' });
+  await waitForEvent(events, (e) => e.kind === 'approval.requested');
+
+  await core.close();
+  const outcome = await turn.result;
+  assert.equal(outcome.ok, false);
+});
+
+async function waitForEvent(events, predicate, timeoutMs = 3_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const found = events.find(predicate);
+    if (found) return found;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error('waitForEvent timeout');
+}
+
 async function waitFor(events, predicate, timeoutMs = 3_000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
