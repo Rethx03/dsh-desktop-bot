@@ -18,6 +18,7 @@ Claw 核心与 `claw-runtime`（跑在 DSH profile 里的插件）之间唯一�
 | `tool_result` | `request_id, call_id, name, output, is_error` | 工具结束 |
 | `usage` | `request_id, provider?, model?, input_tokens, output_tokens, cache_read_tokens?, cache_write_tokens?` | 用量 |
 | `approval` | `request_id, approval_id, call_id, tool, summary, options[]` | 需要用户决定；runtime 阻塞等待 `approval_reply` |
+| `models` | `providers[]{provider, name, models[]{id, name, reasoning_options[]}}` | 模型目录，响应 `models` 命令 |
 | `result` | `request_id, status, session_id, output?, stop_reason?, resume_rejected?, error?{code,message}` | **每个 execute 恰好一帧，且是该请求的最后一帧** |
 | `protocol_error` | `request_id?, code, message` | 协议层错误，不致命 |
 
@@ -33,6 +34,7 @@ Claw 核心与 `claw-runtime`（跑在 DSH profile 里的插件）之间唯一�
 | `execute` | `v, type, request_id, session_id, cwd, prompt, model?{provider,id}, reasoning_effort?, approval_policy?` | `session_id` 由 **Claw 生成**；runtime 依存在与否决定 create / resume |
 | `cancel` | `v, type, request_id` | 只中止模型推进，不回滚已执行工具 |
 | `approval_reply` | `v, type, approval_id, decision` | `allow ∈ allow / allow_session / deny` |
+| `models` | `v, type` | 请求模型目录 |
 | `shutdown` | `v, type` | 优雅退出 |
 
 ## 3. 时序规则（核心侧必须实现的）

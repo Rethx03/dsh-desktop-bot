@@ -102,6 +102,13 @@ export class ClawCore {
     if (this.#client) await this.#client.close().catch(() => {});
   }
 
+  /** 模型目录：UI 的模型选择器用。 */
+  async listModels(options = {}) {
+    if (this.#closed) throw coreError(CORE_ERRORS.CLOSED, 'core is closed');
+    if (!this.#client?.isAlive) await this.start();
+    return this.#client.listModels(options);
+  }
+
   /* ---------------- 会话 ---------------- */
 
   async createConversation({ title, cwd } = {}) {

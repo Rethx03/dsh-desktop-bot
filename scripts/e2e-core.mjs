@@ -40,6 +40,12 @@ async function main() {
   const bootMs = Date.now() - bootStart;
   console.log(`ready in ${bootMs}ms\n`);
 
+  const providers = await core.listModels();
+  const catalog = providers.flatMap((provider) => provider.models.map((entry) => ({ provider: provider.provider, ...entry })));
+  console.log(`models: ${catalog.map((entry) => `${entry.provider}/${entry.id}`).join(', ') || '(none)'}\n`);
+  check('模型目录可读', catalog.length > 0, `${providers.length} 个 provider`);
+  check('目录包含本次使用的模型', catalog.some((entry) => entry.provider === model.provider && entry.id === model.id), `${model.provider}/${model.id}`);
+
   const conversation = await core.createConversation({ title: 'e2e', cwd: workspace });
   const events = [];
   core.onEvent('*', (event) => {

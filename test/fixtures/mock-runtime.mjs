@@ -174,6 +174,19 @@ rl.on('line', (line) => {
       approvalResolver?.(command.decision);
       approvalResolver = null;
       return;
+    case 'models':
+      write({
+        v: 1,
+        type: 'models',
+        providers: [
+          {
+            provider: 'mock',
+            name: 'Mock Provider',
+            models: [{ id: 'mock-1', name: 'Mock One', reasoning_options: [{ id: 'low', name: 'Low' }] }],
+          },
+        ],
+      });
+      return;
     case 'shutdown':
       process.exit(0);
       return;

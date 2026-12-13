@@ -221,6 +221,13 @@ test('事件可回放成轮次视图（UI 重开路径）', async (t) => {
   assert.equal(history.turns[0].turnId, turn.turnId);
 });
 
+test('核心暴露模型目录', async (t) => {
+  const { core } = await makeCore(t);
+  const providers = await core.listModels();
+  assert.equal(providers[0].provider, 'mock');
+  assert.equal(providers[0].models[0].name, 'Mock One');
+});
+
 async function waitFor(events, predicate, timeoutMs = 3_000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {

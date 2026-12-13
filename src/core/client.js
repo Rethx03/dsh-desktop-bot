@@ -17,6 +17,7 @@ import {
   buildApprovalReply,
   buildCancel,
   buildExecute,
+  buildModels,
   buildShutdown,
   parseLine,
   translate,
@@ -39,6 +40,7 @@ export class RuntimeClient {
   #active = null;
   #listeners = new Set();
   #pendingApprovals = new Map();
+  #modelsWaiter = null;
 
   /**
    * @param {object} options
@@ -125,6 +127,11 @@ export class RuntimeClient {
     this.#child.on('close', (code, signal) => {
       this.#closed = true;
       const reason = signal ? `signal ${signal}` : `code ${code}`;
+      if (this.#modelsWaiter) {
+        const waiter = this.#modelsWaiter;
+        this.#modelsWaiter = null;
+        waiter.reject(Object.assign(new Error(`runtime exited (${reason}) before models reply`), { code: ERROR_CODES.RUNTIME_EXIT }));
+      }
       this.#ready?.reject(Object.assign(new Error(`runtime exited during handshake (${reason})`), { code: ERROR_CODES.RUNTIME_EXIT }));
       this.#failActive(ERROR_CODES.RUNTIME_EXIT, `runtime exited (${reason}) before sending result`);
     });
@@ -166,6 +173,12 @@ export class RuntimeClient {
 
     if (frame.type === 'approval') {
       void this.#handleApproval(frame);
+      return;
+    }
+    if (frame.type === 'models') {
+      const waiter = this.#modelsWaiter;
+      this.#modelsWaiter = null;
+      waiter?.resolve(frame.providers ?? []);
       return;
     }
     if (frame.type === 'protocol_error') {
@@ -297,6 +310,37 @@ export class RuntimeClient {
   cancel(requestId) {
     if (!requestId) return false;
     return this.send(buildCancel(requestId));
+  }
+
+  /** 拉取模型目录（providers → models → reasoning options）。 */
+  listModels({ timeoutMs = 15_000 } = {}) {
+    if (!this.isAlive) {
+      return Promise.reject(Object.assign(new Error('runtime is not ready'), { code: ERROR_CODES.RUNTIME_EXIT }));
+    }
+    if (this.#modelsWaiter) {
+      return Promise.reject(Object.assign(new Error('models request already pending'), { code: ERROR_CODES.BUSY }));
+    }
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.#modelsWaiter = null;
+        reject(Object.assign(new Error('models request timed out'), { code: ERROR_CODES.TURN_TIMEOUT }));
+      }, timeoutMs);
+      this.#modelsWaiter = {
+        resolve: (providers) => {
+          clearTimeout(timer);
+          resolve(providers);
+        },
+        reject: (error) => {
+          clearTimeout(timer);
+          reject(error);
+        },
+      };
+      if (!this.send(buildModels())) {
+        clearTimeout(timer);
+        this.#modelsWaiter = null;
+        reject(Object.assign(new Error('runtime stdin is not writable'), { code: ERROR_CODES.RUNTIME_EXIT }));
+      }
+    });
   }
 
   #finish(code, requestId, message) {

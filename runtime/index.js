@@ -175,6 +175,9 @@ class StdioServer {
       case 'approval_reply':
         this.bridge?.reply(command.approval_id, command.decision);
         return;
+      case 'models':
+        await this.handleModels();
+        return;
       case 'shutdown':
         this.shutdown();
         return;
@@ -320,6 +323,40 @@ class StdioServer {
     });
     this.log(`approval ${decision} tool=${req?.toolName ?? '?'}`);
     return decision;
+  }
+
+  /** 模型目录：provider → model → reasoning options。 */
+  async handleModels() {
+    const llm = this.ctx.get('llm');
+    if (!llm?.listProviders) {
+      this.protocolError('CLAW_MODELS_UNAVAILABLE', 'llm service is not available in this profile');
+      return;
+    }
+    const providers = [];
+    for (const provider of llm.listProviders()) {
+      const models = [];
+      try {
+        for (const model of await llm.listModels(provider.id)) {
+          let reasoningOptions = [];
+          try {
+            const info = await llm.resolveModelInfo(provider.id, model.id);
+            const efforts = info?.reasoning?.efforts ?? [];
+            reasoningOptions = efforts.map((effort) => ({
+              id: String(effort.id),
+              name: effort.name,
+              ...(info?.reasoning?.defaultEffort === effort.id ? { default: true } : {}),
+            }));
+          } catch {
+            // 有的 provider 不支持解析推理档位，降级为空。
+          }
+          models.push({ id: model.id, name: model.name, reasoning_options: reasoningOptions });
+        }
+      } catch (error) {
+        this.log(`models for provider ${provider.id} failed: ${errorFacts(error, 'MODELS_FAILED').message}`);
+      }
+      providers.push({ provider: provider.id, name: provider.name, models });
+    }
+    this.write({ type: 'models', providers });
   }
 
   /**

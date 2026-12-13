@@ -178,3 +178,15 @@ test('close 之后 execute 明确报错', async (t) => {
   assert.throws(() => client.execute({ sessionId: 's-8', prompt: 'x', cwd: process.cwd() }), /not ready/);
   t.diagnostic('closed client refuses execute');
 });
+
+test('listModels 拉取模型目录', async (t) => {
+  const client = makeClient('normal');
+  t.after(() => client.close());
+  await client.start();
+
+  const providers = await client.listModels();
+  assert.equal(providers.length, 1);
+  assert.equal(providers[0].provider, 'mock');
+  assert.equal(providers[0].models[0].id, 'mock-1');
+  assert.equal(providers[0].models[0].reasoning_options[0].id, 'low');
+});

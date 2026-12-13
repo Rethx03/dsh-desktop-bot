@@ -35,12 +35,13 @@ export const FRAME_TYPES = Object.freeze([
   'tool_result',
   'usage',
   'approval',
+  'models',
   'result',
   'protocol_error',
 ]);
 
 /** host → runtime 的全部命令类型。 */
-export const COMMAND_TYPES = Object.freeze(['execute', 'cancel', 'approval_reply', 'shutdown']);
+export const COMMAND_TYPES = Object.freeze(['execute', 'cancel', 'approval_reply', 'models', 'shutdown']);
 
 const REQUEST_SCOPED = new Set(['session', 'text', 'thinking', 'tool_call', 'tool_result', 'usage', 'approval', 'result']);
 
@@ -93,6 +94,10 @@ export function buildShutdown() {
   return { v: PROTOCOL_VERSION, type: 'shutdown' };
 }
 
+export function buildModels() {
+  return { v: PROTOCOL_VERSION, type: 'models' };
+}
+
 /* ------------------------------------------------------------------ */
 /* 帧解析                                                               */
 /* ------------------------------------------------------------------ */
@@ -142,6 +147,8 @@ function validateFrame(frame) {
       return isNonEmptyString(frame.call_id) ? null : 'tool_result requires call_id';
     case 'approval':
       return isNonEmptyString(frame.approval_id) ? null : 'approval requires approval_id';
+    case 'models':
+      return Array.isArray(frame.providers) ? null : 'models requires providers[]';
     case 'result':
       return Object.values(RESULT_STATUS).includes(frame.status) ? null : `result.status must be one of ${Object.values(RESULT_STATUS)}`;
     case 'protocol_error':

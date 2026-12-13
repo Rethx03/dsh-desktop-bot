@@ -6,6 +6,7 @@ import {
   buildApprovalReply,
   buildCancel,
   buildExecute,
+  buildModels,
   parseLine,
   translate,
 } from '../../src/protocol/index.js';
@@ -65,6 +66,12 @@ test('buildApprovalReply 拒绝非法决策', () => {
 
 test('buildCancel 携带 request_id', () => {
   assert.deepEqual(buildCancel('r1'), { v: 1, type: 'cancel', request_id: 'r1' });
+});
+
+test('models 命令与帧', () => {
+  assert.deepEqual(buildModels(), { v: 1, type: 'models' });
+  assert.equal(parseLine('{"v":1,"type":"models","providers":[]}').ok, true);
+  assert.equal(parseLine('{"v":1,"type":"models"}').ok, false);
 });
 
 test('错误码是稳定契约', () => {
