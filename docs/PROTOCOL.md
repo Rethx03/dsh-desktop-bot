@@ -23,6 +23,9 @@ Claw 核心与 `claw-runtime`（跑在 DSH profile 里的插件）之间唯一�
 
 `status ∈ completed | cancelled | failed`
 
+`capabilities.approval = true` 表示 runtime 已注册 `approval/request` 的应答者，
+宿主可以收到 `approval` 帧；为 `false` 时 `execute.approval_policy` 只会是 `never`。
+
 ## 2. 命令（host → runtime）
 
 | type | 字段 | 说明 |

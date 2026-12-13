@@ -28,6 +28,8 @@ docs/test-rounds/ 每轮测试记录（审计用）
 - ✅ 会话续接：Claw 生成 `session_id`，runtime 依据存在性 create / resume
 - ✅ 真实工具调用：模型调用 `write` 工具落盘，帧里能看到 `tool_call` / `tool_result`
 - ✅ 失败显形：resume 被拒、进程崩溃、握手超时、非法帧都有明确错误码，不静默降级
+- ✅ 审批桥：DSH 的 `approval/request` 瀑布 → `approval` 帧 → 宿主决策 → `allowed-once / rejected`；
+  allow 与 deny 两条真实路径都已验证
 - ✅ UI 门面：会话存储、串行调度、状态机（idle/running/broken/failed）、事件订阅
 - ✅ 确定性测试：32 个用例跑在 mock runtime 上，不花钱、不碰系统文件
 
@@ -71,6 +73,9 @@ $node = "$env:LOCALAPPDATA\Programs\DeepSeek Harness\resources\runtime\primary-r
 
 # 4. 走 Claw 核心门面的真实链路（UI 接入路径）
 & $node scripts/e2e-core.mjs --report docs/test-rounds/artifacts/core-e2e-latest.json
+
+# 5. 审批链路（让模型主动请求提权，验证宿主决策能回传）
+& $node scripts/e2e-approval.mjs --decision deny
 ```
 
 真实链路默认用 `deepseek-account` + `deepseek-flash`（复用桌面端登录态）。
@@ -80,7 +85,7 @@ $node = "$env:LOCALAPPDATA\Programs\DeepSeek Harness\resources\runtime\primary-r
 
 | 边界 | 现状 | 下一步 |
 |---|---|---|
-| 审批 | 核心侧 allow / deny / 超时三条路径就绪；runtime 尚未注册 answerer，能力位为 `false` | 接 DSH `ctx.approval` |
+| 审批 | 已接通：`approval/request` → 帧 → 宿主 → `allowed-once/rejected`；超时与 `allow_session` 已覆盖 | 追问卡（`userQuestions`） |
 | 并发 | 单进程单轮，第二个 `execute` 回 `CLAW_BUSY` | 多会话调度 |
 | 模型 | 必须由 host 显式传入；runtime 不猜默认值 | 模型目录 + 选择器 |
 | 追问卡 | 协议未定义 | 与审批同一套桥 |

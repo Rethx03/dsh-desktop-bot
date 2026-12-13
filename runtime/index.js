@@ -10,6 +10,7 @@
  */
 import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
+import { createApprovalBridge } from './approval-bridge.js';
 
 export const name = 'claw-runtime';
 export const inject = ['agents', 'sessions', 'agentDefaultModel'];
@@ -85,6 +86,9 @@ class StdioServer {
     this.cancelledRequest = null;
     this.loaded = null;
     this.modules = null;
+    this.bridge = null;
+    this.offApproval = null;
+    this.activeRequestId = null;
   }
 
   log(message) {
@@ -104,11 +108,22 @@ class StdioServer {
     this.loaded = this.ctx.get('loader')?.await?.() ?? Promise.resolve();
     await this.loaded;
     this.modules = await this.loadModules();
+    if (this.ctx.get('approval')) {
+      this.bridge = createApprovalBridge({
+        sendFrame: (frame) => this.write(frame),
+        timeoutMs: this.config.approvalTimeoutMs ?? 300_000,
+      });
+      this.offApproval = this.ctx.on(
+        'approval/request',
+        (req, next) => this.handleApproval(req, next),
+        { global: true },
+      );
+    }
     this.write({
       type: 'ready',
       runtime: RUNTIME_NAME,
       protocol_version: PROTOCOL_VERSION,
-      capabilities: { session_resume: true, session_cancel: true, approval: false, questions: false },
+      capabilities: { session_resume: true, session_cancel: true, approval: Boolean(this.bridge), questions: false },
     });
     const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
     lines.on('line', (line) => {
@@ -119,13 +134,18 @@ class StdioServer {
   }
 
   async loadModules() {
-    const [llm, agent] = await Promise.all([
+    const [llm, agent, approval] = await Promise.all([
       importDsh('@deepseek-ai/dsh-llm'),
       importDsh('@deepseek-ai/dsh-agent'),
+      importDsh('@deepseek-ai/dsh-user-approval'),
     ]).catch((error) => {
       throw new Error(`cannot load DSH modules from ${installRoot()}: ${errorFacts(error, 'MODULE_LOAD_FAILED').message}`);
     });
-    return { createUserMessage: llm.createUserMessage, installModelSelection: agent.installModelSelection };
+    return {
+      createUserMessage: llm.createUserMessage,
+      installModelSelection: agent.installModelSelection,
+      setApprovalPolicy: approval.setApprovalPolicy,
+    };
   }
 
   async handleLine(line) {
@@ -153,7 +173,7 @@ class StdioServer {
         this.cancelRequested = command.request_id;
         return;
       case 'approval_reply':
-        // 协议预留：当前 runtime 不支持审批（capabilities.approval = false）。
+        this.bridge?.reply(command.approval_id, command.decision);
         return;
       case 'shutdown':
         this.shutdown();
@@ -185,6 +205,17 @@ class StdioServer {
       resumed = resolved.resumed;
 
       await agent.whenIdle();
+      this.activeRequestId = requestId;
+      if (this.bridge) {
+        const policy = command.approval_policy === 'ask' ? 'ask' : 'never';
+        try {
+          if (this.ctx.approval.overrideOf(agent.session) !== policy) {
+            this.modules.setApprovalPolicy(agent.session, policy);
+          }
+        } catch (error) {
+          this.log(`set approval policy failed: ${errorFacts(error, 'APPROVAL_POLICY_FAILED').message}`);
+        }
+      }
       this.write({ type: 'session', request_id: requestId, session_id: sessionId, resumed });
 
       const onSessionEvent = (session, event) => {
@@ -264,11 +295,31 @@ class StdioServer {
     } finally {
       disposeEvents();
       this.cancelRequested = null;
+      this.activeRequestId = null;
       this.busy = false;
       if (handle && !this.live.has(sessionId)) {
         this.live.set(sessionId, { handle, agent });
       }
     }
+  }
+
+  /**
+   * approval/request 瀑布的应答者。
+   * 返回值必须是 DSH 的封闭词表：allowed-once / rejected / cancelled / unavailable。
+   */
+  async handleApproval(req, next) {
+    if (!this.bridge || !this.activeRequestId) return next();
+    const sessionId = String(req?.agent?.session?.id ?? '');
+    const decision = await this.bridge.decide({
+      requestId: this.activeRequestId,
+      sessionId,
+      callId: req?.callId === undefined ? undefined : String(req.callId),
+      tool: req?.toolName ?? 'tool',
+      summary: req?.reason ?? req?.toolName ?? 'approval required',
+      signal: req?.signal,
+    });
+    this.log(`approval ${decision} tool=${req?.toolName ?? '?'}`);
+    return decision;
   }
 
   /**
@@ -371,6 +422,8 @@ class StdioServer {
   shutdown() {
     if (this.closed) return;
     this.closed = true;
+    this.bridge?.rejectAll();
+    this.offApproval?.();
     try {
       this.ctx.get('appExit')?.(0);
     } catch {
