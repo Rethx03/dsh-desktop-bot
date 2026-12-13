@@ -12,6 +12,7 @@
  *   dataDir   设置与事件存储目录
  */
 import { createServer } from 'node:http';
+import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import os from 'node:os';
@@ -42,6 +43,44 @@ const MIME = {
   '.png': 'image/png',
   '.json': 'application/json; charset=utf-8',
 };
+
+/** 用户附件的落盘扩展名与回读 Content-Type。 */
+const UPLOAD_MIME = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.pdf': 'application/pdf',
+  '.txt': 'text/plain; charset=utf-8',
+  '.md': 'text/markdown; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.csv': 'text/csv; charset=utf-8',
+  '.log': 'text/plain; charset=utf-8',
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.ts': 'text/plain; charset=utf-8',
+  '.py': 'text/plain; charset=utf-8',
+  '.zip': 'application/zip',
+};
+
+const MEDIA_TYPE_EXT = {
+  'image/png': '.png',
+  'image/jpeg': '.jpg',
+  'image/webp': '.webp',
+  'image/gif': '.gif',
+  'application/pdf': '.pdf',
+  'text/plain': '.txt',
+  'text/markdown': '.md',
+  'application/json': '.json',
+  'text/csv': '.csv',
+};
+
+function uploadExtension(item) {
+  const named = path.extname(String(item.name ?? '')).toLowerCase();
+  if (UPLOAD_MIME[named]) return named;
+  return MEDIA_TYPE_EXT[item.mediaType] ?? '.bin';
+}
 
 function json(res, status, body) {
   res.writeHead(status, { 'content-type': 'application/json; charset=utf-8' });
@@ -92,6 +131,8 @@ export async function startServer(options = {}) {
     settings.workspace = DEFAULT_SETTINGS.workspace;
   }
   await mkdir(settings.workspace, { recursive: true });
+  const uploadsDir = path.join(dataDir, 'uploads');
+  await mkdir(uploadsDir, { recursive: true });
   const store = await new ConversationStore(path.join(dataDir, 'conversations')).init();
   const launch = mockMode
     ? {
@@ -177,6 +218,22 @@ export async function startServer(options = {}) {
       if (eventsMatch && req.method === 'GET') {
         return json(res, 200, { events: await core.events(decodeURIComponent(eventsMatch[1])) });
       }
+      // 用户附件：落盘后回读，供消息区展示（图片预览 / 文件下载）
+      const uploadMatch = pathname.match(/^\/api\/uploads\/([^/]+)$/);
+      if (uploadMatch && req.method === 'GET') {
+        const name = path.basename(decodeURIComponent(uploadMatch[1]));
+        try {
+          const data = await readFile(path.join(uploadsDir, name));
+          res.writeHead(200, {
+            'content-type': UPLOAD_MIME[path.extname(name).toLowerCase()] ?? 'application/octet-stream',
+            'cache-control': 'private, max-age=31536000, immutable',
+          });
+          res.end(data);
+        } catch {
+          return json(res, 404, { error: 'attachment not found' });
+        }
+        return;
+      }
       if (pathname === '/api/turn' && req.method === 'POST') {
         const body = await readBody(req);
         const conversation = core.getConversation(body.conversationId);
@@ -196,11 +253,18 @@ export async function startServer(options = {}) {
           }
           if (total > 20 * 1024 * 1024) return json(res, 413, { error: '附件总大小超过 20MB' });
         }
+        const storedAttachments = [];
+        for (const item of attachments ?? []) {
+          const bytes = Buffer.from(item.data, 'base64');
+          const file = `${randomUUID()}${uploadExtension(item)}`;
+          await writeFile(path.join(uploadsDir, file), bytes);
+          storedAttachments.push({ ...item, url: `/api/uploads/${file}` });
+        }
         try {
           const turn = core.send(conversation.id, body.text, {
             model: settings.model,
             approvalPolicy: settings.permission,
-            attachments,
+            attachments: storedAttachments.length > 0 ? storedAttachments : null,
           });
           return json(res, 202, { turnId: turn.turnId });
         } catch (error) {

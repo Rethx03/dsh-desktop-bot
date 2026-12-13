@@ -12,6 +12,7 @@ import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
 import { createApprovalBridge } from './approval-bridge.js';
 import { createQuestionBridge } from './question-bridge.js';
+import { buildUserContent } from './user-content.js';
 import { agentEntry, filePathOf, isFileTool, isSubagentTool, isTodoTool, parseTodoSteps } from './tool-events.js';
 
 export const name = 'claw-runtime';
@@ -239,7 +240,8 @@ class StdioServer {
       if (this.bridge) {
         const policy = command.approval_policy === 'ask' ? 'ask' : 'never';
         try {
-          if (this.ctx.approval.overrideOf(agent.session) !== policy) {
+          const approval = this.ctx.get('approval');
+          if (approval && approval.overrideOf(agent.session) !== policy) {
             this.modules.setApprovalPolicy(agent.session, policy);
           }
         } catch (error) {
@@ -281,12 +283,10 @@ class StdioServer {
       };
 
       agent.followup(this.modules.createUserMessage({
-        content: await this.buildUserContent(command),
+        content: await buildUserContent(command, this.ctx.get('attachments')),
         source: { kind: 'user' },
       }));
       await agent.whenIdle();
-      await this.ctx.sessions.flush(agent.session);
-
       const cancelledByHost = this.cancelRequested === requestId;
       let status = statusOf(turnEnd, cancelledByHost);
       const mainTurnEnd = turnEnd;
@@ -306,7 +306,6 @@ class StdioServer {
             source: { kind: 'user' },
           }));
           await agent.whenIdle();
-          await this.ctx.sessions.flush(agent.session);
           afterTurn = { status: statusOf(turnEnd, false), output: assistantText };
         } catch (error) {
           afterTurn = { status: 'failed', output: assistantText, error: errorFacts(error, 'CLAW_AFTER_TURN_FAILED') };
@@ -355,7 +354,7 @@ class StdioServer {
       this.cancelRequested = null;
       this.activeRequestId = null;
       this.busy = false;
-      if (handle && !this.live.has(sessionId)) {
+      if (handle) {
         this.live.set(sessionId, { handle, agent });
       }
     }
@@ -453,43 +452,6 @@ class StdioServer {
   }
 
   /**
-   * 把协议里的附件（base64）变成 DSH 用户消息的内容块：
-   * - image → attachments.saveImage → { type:'image', attachment }
-   * - file  → attachments.admitEncodedFile → { type:'file', attachment }
-   * 这是 DSH 自己的内容块契约，不是 Claw 自造的。
-   */
-  async buildUserContent(command) {
-    const content = [];
-    if (command.prompt) content.push({ type: 'text', text: command.prompt });
-    const attachments = Array.isArray(command.attachments) ? command.attachments : [];
-    if (attachments.length === 0) return content;
-
-    const service = this.ctx.get('attachments');
-    if (!service) {
-      throw Object.assign(new Error('attachments service is unavailable in this profile'), { code: 'ATTACHMENTS_UNAVAILABLE' });
-    }
-
-    for (const item of attachments) {
-      if (item.kind === 'image') {
-        const bytes = Buffer.from(String(item.data ?? ''), 'base64');
-        const ref = await service.saveImage({
-          data: new Uint8Array(bytes),
-          mediaType: item.mediaType,
-          ...(item.name ? { name: item.name } : {}),
-        });
-        content.push({ type: 'image', attachment: ref });
-      } else if (item.kind === 'file') {
-        const ref = await service.admitEncodedFile({
-          data: String(item.data ?? ''),
-          ...(item.name ? { name: item.name } : {}),
-        });
-        content.push({ type: 'file', attachment: ref });
-      }
-    }
-    return content;
-  }
-
-  /**
    * session_id 由 host 生成：
    *   1) 本进程里活着 → 直接复用（热路径）
    *   2) 持久化里有 → resume
@@ -497,8 +459,15 @@ class StdioServer {
    */
   async resolveAgent(command) {
     const sessionId = command.session_id;
+    // 只有「DSH 注册表里仍是同一个 agent」时才走热路径。
+    // 会话所有权可能已经在上轮结束时被回收（append 会报
+    // "cannot append outside a SessionStore"），那种情况必须重新 resume。
     const liveEntry = this.live.get(sessionId);
-    if (liveEntry) return { ...liveEntry, resumed: true };
+    if (liveEntry) {
+      const registered = this.ctx.agents.get(sessionId);
+      if (registered === liveEntry.agent) return { ...liveEntry, resumed: true };
+      this.live.delete(sessionId);
+    }
 
     const setup = (agentCtx) => {
       this.modules.installModelSelection?.(agentCtx);

@@ -60,6 +60,9 @@ agent 的工作区默认是 `~/ClawWorkspace`，**不在源码仓库里**；设�
 两者都会变成 DSH 用户消息的内容块（`{type:'image'|'file', attachment}`），不是 Claw 自造的协议。
 支持拖拽和粘贴截图；文本区最高 5 行，超出滚动。
 
+附件落盘在数据目录的 `uploads/`（`app/server.mjs` 的 `/api/uploads/<file>` 提供回读），
+消息区的图片预览与历史回放都走这个 URL；`turn.started.attachments[]` 里带 `url`。
+
 应用图标：源图是 `build/icon-source.png`（来自 `docs/imgs/source-icon.png`），
 由 `python scripts/make-icon.py` 生成 `build/icon.ico`（多尺寸）、`build/icon.png`
 和 `app/public/icon.png`（浏览器 favicon）。Electron 窗口在 `electron/main.cjs` 里引用 `build/icon.ico`。

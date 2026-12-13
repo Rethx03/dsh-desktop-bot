@@ -212,3 +212,16 @@ test('question：回调返回答案批次', async (t) => {
   assert.equal(result.text, '你选了 方案 B。');
   assert.ok(tracker.events.some((event) => event.kind === 'question.asked'));
 });
+
+test('大命令（>16KB，触发管道背压）不算写失败', async (t) => {
+  const client = makeClient('chat');
+  t.after(() => client.close());
+  await client.start();
+
+  // 100KB 的 prompt：stdin.write 会返回 false（背压），但命令其实已经写进管道。
+  // 之前这里被误判成 "runtime stdin is not writable"，导致带大图的回合全部失败。
+  const turn = client.execute({ sessionId: 's-big', prompt: 'x'.repeat(100_000), cwd: process.cwd() });
+  const result = await turn.result;
+  assert.equal(result.ok, true);
+  assert.equal(result.text, 'hello, I am Claw.');
+});

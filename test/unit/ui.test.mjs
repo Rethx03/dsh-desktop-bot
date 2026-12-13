@@ -46,20 +46,28 @@ test('一轮文本：用户消息 → 流式助手消息', () => {
   assert.ok(actions.some((a) => a.op === 'push' && a.text === '你'));
 });
 
-test('用户消息带附件名', () => {
+test('用户消息带图片附件：图片本身进消息区，只有文件写名字', () => {
   const { model } = run([
     {
       kind: 'turn.started',
       turnId: 't1',
       prompt: '看看这张图',
       attachments: [
-        { kind: 'image', name: 'shot.png' },
+        { kind: 'image', name: 'shot.png', url: '/api/uploads/x.png' },
         { kind: 'file', name: 'notes.md' },
       ],
     },
   ]);
-  const user = model.snapshot().find((m) => m.kind === 'text' && m.role === 'user');
-  assert.equal(user.text, '看看这张图\n\n附件：shot.png、notes.md');
+  const snapshot = model.snapshot();
+  const user = snapshot.find((m) => m.kind === 'text' && m.role === 'user');
+  assert.equal(user.text, '看看这张图\n\n附件：notes.md');
+  const image = snapshot.find((m) => m.kind === 'image');
+  assert.equal(image.src, '/api/uploads/x.png');
+  assert.equal(image.caption, 'shot.png');
+  // 图片名不能再以文本形式出现
+  assert.ok(!user.text.includes('shot.png'));
+  // 图片卡排在用户消息之后
+  assert.ok(snapshot.indexOf(image) > snapshot.indexOf(user));
 });
 
 test('工具调用：开始与结束更新同一条', () => {

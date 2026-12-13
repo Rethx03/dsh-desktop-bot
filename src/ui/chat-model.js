@@ -43,14 +43,23 @@ export class ChatModel {
         this.#agentsId = null;
         this.#failureId = null;
         {
-          // 附件名跟着用户消息一起显示，回放时也能看到当时发了什么。
-          const names = (event.attachments ?? []).map((item) => item.name).filter(Boolean);
-          const text = [String(event.prompt ?? '').trim(), names.length > 0 ? `附件：${names.join('、')}` : '']
+          const attachments = Array.isArray(event.attachments) ? event.attachments : [];
+          // 文件显示成「附件：名称」；图片不写名字，下面渲染成图片卡。
+          const fileNames = attachments.filter((item) => item.kind === 'file').map((item) => item.name).filter(Boolean);
+          const text = [String(event.prompt ?? '').trim(), fileNames.length > 0 ? `附件：${fileNames.join('、')}` : '']
             .filter(Boolean)
             .join('\n\n');
-          const message = { id: nextId('user'), kind: 'text', role: 'user', text };
+          const message = { id: nextId('user'), kind: 'text', role: 'user', text, attachments };
           this.#messages.push(message);
-          return [{ op: 'append', message }];
+          const actions = [{ op: 'append', message }];
+          // 图片本身进消息区：src 是服务端落盘后的 URL，回放时不依赖内存里的 base64。
+          for (const item of attachments) {
+            if (item.kind !== 'image' || !item.url) continue;
+            const image = { id: nextId('image'), kind: 'image', src: item.url, caption: item.name ?? '' };
+            this.#messages.push(image);
+            actions.push({ op: 'append', message: image });
+          }
+          return actions;
         }
 
       case 'reasoning.delta': {

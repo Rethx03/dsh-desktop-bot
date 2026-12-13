@@ -233,8 +233,16 @@ export class RuntimeClient {
 
   /** 原样发送一条命令（返回是否写入成功）。 */
   send(command) {
-    if (!this.#child || this.#closed || !this.#child.stdin?.writable) return false;
-    return this.#child.stdin.write(`${JSON.stringify(command)}\n`);
+    const stdin = this.#child?.stdin;
+    if (!this.#child || this.#closed || !stdin?.writable) return false;
+    try {
+      // 注意：write() 返回 false 只表示「超过管道缓冲（背压）」，不是写失败。
+      // 把背压当失败会让所有 >16KB 的命令（例如带图片的 prompt）被误判成 runtime 已退出。
+      stdin.write(`${JSON.stringify(command)}\n`);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   /**

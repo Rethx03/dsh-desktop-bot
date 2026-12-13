@@ -359,5 +359,13 @@ test('附件：校验类型与数量，正常附件进入 turn.started', async (
 
   const events = await waitFor(base, conversation.id, (event) => event.kind === 'turn.ended');
   const started = events.find((event) => event.kind === 'turn.started');
-  assert.deepEqual(started.attachments, [{ kind: 'file', name: 'notes.md' }]);
+  assert.equal(started.attachments[0].kind, 'file');
+  assert.equal(started.attachments[0].name, 'notes.md');
+  assert.match(started.attachments[0].url, /^\/api\/uploads\/[0-9a-f-]+\.md$/);
+
+  // 附件真实落盘，并且能按 URL 回读（消息区图片预览就走这条）
+  const stored = await fetch(`${base}${started.attachments[0].url}`);
+  assert.equal(stored.status, 200);
+  assert.equal(stored.headers.get('content-type'), 'text/markdown; charset=utf-8');
+  assert.equal(Buffer.from(await stored.arrayBuffer()).toString('utf8'), 'hi');
 });

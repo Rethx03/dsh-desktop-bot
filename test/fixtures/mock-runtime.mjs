@@ -56,7 +56,7 @@ async function runTurn(command) {
     write({ v: 1, type: 'text', request_id: requestId, content: 'hello, ' });
     write({ v: 1, type: 'text', request_id: requestId, content: 'I am Claw.' });
 
-    if (mode === 'chat') {
+    if (mode === 'chat' || mode === 'dead_before_session') {
       sendResult(requestId, sessionId, 'completed', { output: 'hello, I am Claw.', stop_reason: 'completed' });
       return;
     }
@@ -308,6 +308,15 @@ rl.on('line', (line) => {
       if (busy) {
         write({ v: 1, type: 'protocol_error', request_id: command.request_id, code: 'CLAW_BUSY', message: 'busy' });
         return;
+      }
+      // 握手成功、命令已读到，但进程在回任何帧之前直接死掉：
+      // 复现「runtime stdin is not writable」，用来验证核心会自动重启并重发一次。
+      if (mode === 'dead_before_session') {
+        const marker = process.env.MOCK_DEAD_MARKER;
+        if (marker && !existsSync(marker)) {
+          writeFileSync(marker, 'dead\n');
+          process.exit(4);
+        }
       }
       void runTurn(command);
       return;

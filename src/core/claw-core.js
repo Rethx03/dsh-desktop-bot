@@ -11,6 +11,7 @@
  */
 import { randomUUID } from 'node:crypto';
 import { buildTranscript, recentTurns } from './history.js';
+import { shouldRetryRuntimeExit } from './recovery.js';
 import { buildTurnSummary } from './summary.js';
 
 export const CORE_ERRORS = Object.freeze({
@@ -82,7 +83,14 @@ export class ClawCore {
     if (!factory) {
       const { RuntimeClient } = await import('./client.js');
       factory = (handlers) =>
-        new RuntimeClient({ ...launch, onApproval: handlers.onApproval, onQuestion: handlers.onQuestion });
+        new RuntimeClient({
+          ...launch,
+          onApproval: handlers.onApproval,
+          onQuestion: handlers.onQuestion,
+          onStderr: process.env.CLAW_DEBUG_RUNTIME
+            ? (line) => process.stderr.write(`[runtime] ${String(line).trimEnd()}\n`)
+            : null,
+        });
     }
     const core = new ClawCore({ store, clientFactory: factory, ...options });
     return core;
@@ -471,13 +479,19 @@ export class ClawCore {
         sessionId,
         prompt,
         ...(job.attachments
-          ? { attachments: job.attachments.map((item) => ({ kind: item.kind, name: item.name ?? '' })) }
+          ? {
+              attachments: job.attachments.map((item) => ({
+                kind: item.kind,
+                name: item.name ?? '',
+                ...(item.url ? { url: item.url } : {}),
+              })),
+            }
           : {}),
       };
       await this.#persist(conversationId, started);
       this.#emit(started);
 
-      const handle = this.#client.execute({
+      const execArgs = {
         sessionId,
         prompt,
         cwd: conversation.cwd,
@@ -487,10 +501,21 @@ export class ClawCore {
         afterTurn: this.#selfFeedback.enabled ? { prompt: this.#selfFeedback.prompt } : null,
         attachments: job.attachments,
         turnTimeoutMs: this.#turnTimeoutMs,
-      });
+      };
+      let handle = this.#client.execute(execArgs);
       job.requestId = handle.requestId;
       if (job.cancelRequested) this.#client.cancel(handle.requestId);
-      const outcome = await handle.result;
+      let outcome = await handle.result;
+
+      // runtime 在握手后立刻退出（stdin 已关闭）时，这一轮其实没开始：
+      // 重启 runtime 再发一次，而不是把「进程挂了」丢给用户。
+      if (shouldRetryRuntimeExit(outcome)) {
+        await this.restart();
+        handle = this.#client.execute(execArgs);
+        job.requestId = handle.requestId;
+        if (job.cancelRequested) this.#client.cancel(handle.requestId);
+        outcome = await handle.result;
+      }
       job.requestId = null;
 
       // 轮次总结：只在真正干了活（用过工具 / 产出文件）时发。

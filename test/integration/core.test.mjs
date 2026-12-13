@@ -345,6 +345,24 @@ test('纯聊天不产出总结卡（只有用过工具才有）', async (t) => {
   assert.equal(events.filter((event) => event.kind === 'turn.summary').length, 0);
 });
 
+test('runtime 在回合开始前退出：自动重启并原样重发一次', async (t) => {
+  const markerDir = await mkdtemp(path.join(os.tmpdir(), 'claw-dead-'));
+  t.after(() => rm(markerDir, { recursive: true, force: true }));
+  const { core } = await makeCore(t, {
+    mode: 'dead_before_session',
+    env: { MOCK_DEAD_MARKER: path.join(markerDir, 'dead.marker') },
+  });
+  const events = collector(core);
+  const conversation = await core.createConversation({ cwd: process.cwd() });
+
+  const outcome = await core.send(conversation.id, '你好').result;
+  assert.equal(outcome.ok, true, '重启后这一轮应成功');
+  assert.equal(outcome.text, 'hello, I am Claw.');
+  assert.equal(events.filter((event) => event.kind === 'turn.started').length, 1, '不应重复 started');
+  assert.equal(events.filter((event) => event.kind === 'turn.ended').length, 1);
+  assert.ok(events.some((event) => event.kind === 'runtime.ready'), '重启后应重新 ready');
+});
+
 async function waitForEvent(events, predicate, timeoutMs = 3_000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {

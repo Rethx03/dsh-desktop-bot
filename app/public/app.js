@@ -3,6 +3,7 @@ import 'claw-messages/styles.css';
 import { mountBlobMark, AVATAR_PRESETS } from 'blobmark/vanilla';
 import 'blobmark/style.css';
 import { ChatModel } from '../../src/ui/chat-model.js';
+import { retryPayload } from '../../src/ui/retry.js';
 
 const $ = (id) => document.getElementById(id);
 const streamEl = $('stream');
@@ -32,6 +33,8 @@ let menuTimer = null;
 let pendingAttachments = [];
 let attachSeq = 0;
 let attachMenuOpen = false;
+/** 最近一次真正发出去的请求（含附件原始 base64），供「重试」原样重发。 */
+let lastSend = null;
 
 /** 与 runtime 的 saveImage / admitEncodedFile 对齐：图片只收这四种。 */
 const IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
@@ -303,6 +306,7 @@ function sortConversations(conversations) {
 
 async function openConversation(id) {
   activeConversationId = id;
+  lastSend = null;
   const conversation = state.conversations.find((item) => item.id === id);
   setTitle(conversation?.title ?? '对话');
   const { events } = await api(`/api/conversations/${id}/events`);
@@ -347,10 +351,11 @@ async function send(text, attachments = null) {
 
 /** 重试：把这一轮的用户消息原样再发一次。 */
 function retryLastPrompt() {
-  const lastUser = [...model.messages].reverse().find((item) => item.kind === 'text' && item.role === 'user');
-  if (!lastUser?.text || activeTurn) return;
+  if (activeTurn) return;
+  const payload = retryPayload({ lastSend, messages: model.messages });
+  if (!payload.text && !(payload.attachments?.length > 0)) return;
   setRunning(true);
-  void send(lastUser.text).catch((error) => {
+  void send(payload.text, payload.attachments).catch((error) => {
     setRunning(false);
     notify(`重试失败：${error.message}`, { tone: 'fail' });
   });
@@ -1097,6 +1102,7 @@ async function boot() {
     setAttachMenu(false);
     void (async () => {
       const attachments = hasAttachments ? await attachmentsPayload() : null;
+      lastSend = { text, attachments };
       await send(text, attachments);
       clearAttachments();
     })().catch((error) => {
