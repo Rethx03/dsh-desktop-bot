@@ -201,3 +201,6 @@ select {
 }
 
 code { background: var(--accent-soft); padding: 1px 4px; border-radius: 4px; }
+
+/* 截图/自动化：关掉一切入场动画，避免截到淡入中间态 */
+.still *, .still *::before, .still *::after { animation: none !important; transition: none !important; }

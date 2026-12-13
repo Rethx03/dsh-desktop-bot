@@ -34,10 +34,10 @@ function setStatus(text) {
 
 /* ---------------- 消息流 ---------------- */
 
-function ensureStream() {
+function ensureStream(theme = state?.settings?.theme ?? 'light') {
   if (stream) return stream;
   stream = createStream(streamEl, {
-    theme: state?.settings?.theme ?? 'light',
+    theme,
     markdown: true,
     onAction(action) {
       if (action.type === 'ask.answer') {
@@ -53,6 +53,17 @@ function ensureStream() {
     },
   });
   return stream;
+}
+
+/** 换主题要重建 stream（claw-messages 在创建时绑定主题），并重放已有消息。 */
+function resetStreamForTheme(theme) {
+  if (stream) {
+    stream.destroy();
+    stream = null;
+  }
+  entryNodes.clear();
+  const next = ensureStream(theme);
+  next.render(model.messages);
 }
 
 function applyActions(actions) {
@@ -231,6 +242,11 @@ async function renderModelSelect() {
   $('check-result').textContent = `${providers.reduce((sum, item) => sum + item.models.length, 0)} 个模型`;
 }
 
+function activatePane(name) {
+  for (const item of document.querySelectorAll('.modal-nav .nav-item')) item.classList.toggle('is-active', item.dataset.pane === name);
+  for (const pane of document.querySelectorAll('.modal-body .pane')) pane.hidden = pane.dataset.pane !== name;
+}
+
 function wireSettings() {
   $('open-settings').addEventListener('click', () => {
     $('settings-modal').hidden = false;
@@ -239,12 +255,7 @@ function wireSettings() {
   });
   $('close-settings').addEventListener('click', () => { $('settings-modal').hidden = true; });
   for (const nav of document.querySelectorAll('.modal-nav .nav-item')) {
-    nav.addEventListener('click', () => {
-      for (const item of document.querySelectorAll('.modal-nav .nav-item')) item.classList.toggle('is-active', item === nav);
-      for (const pane of document.querySelectorAll('.modal-body .pane')) pane.hidden = true;
-      const pane = document.querySelector(`.modal-body .pane[data-pane="${nav.dataset.pane}"]`);
-      if (pane) pane.hidden = false;
-    });
+    nav.addEventListener('click', () => activatePane(nav.dataset.pane));
   }
   for (const button of document.querySelectorAll('#theme-seg button')) {
     button.addEventListener('click', async () => {
@@ -252,7 +263,7 @@ function wireSettings() {
       document.documentElement.dataset.theme = theme;
       await api('/api/settings', { method: 'PUT', body: JSON.stringify({ theme }) });
       state.settings.theme = theme;
-      if (stream) stream.clear();
+      resetStreamForTheme(theme);
     });
   }
   $('self-feedback').addEventListener('click', async () => {
@@ -285,6 +296,7 @@ function wireSettings() {
   for (const button of document.querySelectorAll('[data-avatar-state]')) {
     button.addEventListener('click', () => avatar?.setState(button.dataset.avatarState));
   }
+
 }
 
 function syncSettingsControls() {
@@ -300,6 +312,7 @@ function syncSettingsControls() {
 /* ---------------- 启动 ---------------- */
 
 async function boot() {
+  if (new URLSearchParams(location.search).has('still')) document.documentElement.classList.add('still');
   state = await api('/api/state');
   syncSettingsControls();
   mountAvatar(state.settings.avatar?.preset ?? 'classic');
@@ -314,6 +327,8 @@ async function boot() {
     $('settings-modal').hidden = false;
     renderPresetGrid();
     void renderModelSelect();
+    const pane = new URLSearchParams(location.search).get('pane');
+    if (pane) activatePane(pane);
   }
 
   $('new-chat').addEventListener('click', () => void newConversation());

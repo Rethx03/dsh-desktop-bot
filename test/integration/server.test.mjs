@@ -10,8 +10,8 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, '..', '..');
 const serverPath = path.join(repoRoot, 'app', 'server.mjs');
 
-async function startServer(t, { mode = 'normal', port }) {
-  const dataDir = await mkdtemp(path.join(os.tmpdir(), 'claw-ui-'));
+async function startServer(t, { mode = 'normal', port, dataDir: fixedDataDir = null }) {
+  const dataDir = fixedDataDir ?? (await mkdtemp(path.join(os.tmpdir(), 'claw-ui-')));
   const child = spawn(process.execPath, [serverPath], {
     cwd: repoRoot,
     env: {
@@ -35,9 +35,9 @@ async function startServer(t, { mode = 'normal', port }) {
       if (response.ok) {
         t.after(async () => {
           child.kill();
-          await rm(dataDir, { recursive: true, force: true });
+          if (!fixedDataDir) await rm(dataDir, { recursive: true, force: true });
         });
-        return { base, child, logs };
+        return { base, child, logs, dataDir };
       }
     } catch {
       // 还没起来
@@ -161,4 +161,45 @@ test('工作台静态页面可加载', async (t) => {
   assert.equal(bundle.status, 200);
   const js = await bundle.text();
   assert.match(js, /claw-messages|createStream/);
+});
+
+test('设置跨服务重启持久化', async (t) => {
+  const dataDir = await mkdtemp(path.join(os.tmpdir(), 'claw-ui-persist-'));
+  t.after(() => rm(dataDir, { recursive: true, force: true }));
+
+  const first = await startServer(t, { port: 8805, dataDir });
+  await getJson(first.base, '/api/settings', {
+    method: 'PUT',
+    body: JSON.stringify({ theme: 'dark', permission: 'never', selfFeedback: { enabled: false } }),
+  });
+  await new Promise((resolve) => {
+    first.child.once('close', resolve);
+    first.child.kill();
+  });
+
+  const second = await startServer(t, { port: 8805, dataDir });
+  const state = await getJson(second.base, '/api/state');
+  assert.equal(state.settings.theme, 'dark');
+  assert.equal(state.settings.permission, 'never');
+  assert.equal(state.selfFeedback.enabled, false);
+});
+
+test('关闭自发反馈后，新一轮不再带 after_turn', async (t) => {
+  const { base } = await startServer(t, { port: 8806 });
+  await getJson(base, '/api/settings', { method: 'PUT', body: JSON.stringify({ selfFeedback: { enabled: false } }) });
+
+  const { conversation } = await getJson(base, '/api/conversations', {
+    method: 'POST',
+    body: JSON.stringify({ title: 'no-after-turn' }),
+  });
+  await getJson(base, '/api/turn', {
+    method: 'POST',
+    body: JSON.stringify({ conversationId: conversation.id, text: '你好' }),
+  });
+
+  const events = await waitFor(base, conversation.id, (event) => event.kind === 'turn.ended');
+  const ended = events.find((event) => event.kind === 'turn.ended');
+  assert.equal(ended.ok, true);
+  assert.equal(ended.afterTurn ?? null, null);
+  assert.equal(events.filter((event) => event.afterTurn === true).length, 0);
 });
