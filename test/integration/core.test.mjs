@@ -259,6 +259,32 @@ test('手动审批：close 时未决审批收敛为拒绝', async (t) => {
   assert.equal(outcome.ok, false);
 });
 
+test('自发反馈：主回合后追加一次带 after_turn 标记的小动作', async (t) => {
+  const { core } = await makeCore(t, { coreOptions: { selfFeedback: { enabled: true } } });
+  const events = collector(core);
+  const conversation = await core.createConversation({ cwd: process.cwd() });
+
+  const outcome = await core.send(conversation.id, '你好').result;
+  assert.equal(outcome.ok, true);
+  assert.equal(outcome.text, 'hello, I am Claw.', '主回合文本不被小动作覆盖');
+  assert.deepEqual(outcome.afterTurn, { status: 'completed', output: '记下：mock 观察。' });
+
+  const afterFrames = events.filter((e) => e.afterTurn === true);
+  assert.ok(afterFrames.length >= 2, '小动作的帧要带标记');
+  const ended = events.find((e) => e.kind === 'turn.ended');
+  assert.deepEqual(ended.afterTurn, { status: 'completed', output: '记下：mock 观察。' });
+});
+
+test('自发反馈：关闭时不追加', async (t) => {
+  const { core } = await makeCore(t);
+  const events = collector(core);
+  const conversation = await core.createConversation({ cwd: process.cwd() });
+  const outcome = await core.send(conversation.id, '你好').result;
+  assert.equal(outcome.ok, true);
+  assert.equal(outcome.afterTurn, null);
+  assert.equal(events.filter((e) => e.afterTurn === true).length, 0);
+});
+
 async function waitForEvent(events, predicate, timeoutMs = 3_000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {

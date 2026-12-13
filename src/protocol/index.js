@@ -65,6 +65,7 @@ export function buildExecute({
   model,
   reasoningEffort,
   approvalPolicy,
+  afterTurn,
 }) {
   return {
     v: PROTOCOL_VERSION,
@@ -76,6 +77,7 @@ export function buildExecute({
     ...(model ? { model: { provider: model.provider, id: model.id } } : {}),
     ...(reasoningEffort ? { reasoning_effort: reasoningEffort } : {}),
     ...(approvalPolicy ? { approval_policy: approvalPolicy } : {}),
+    ...(afterTurn?.prompt ? { after_turn: { prompt: afterTurn.prompt } } : {}),
   };
 }
 
@@ -167,7 +169,11 @@ function validateFrame(frame) {
  * 未知帧返回 null，由调用方决定是否记日志。
  */
 export function translate(frame) {
-  const base = { from: frame.type, requestId: frame.request_id ?? null };
+  const base = {
+    from: frame.type,
+    requestId: frame.request_id ?? null,
+    ...(frame.after_turn === true ? { afterTurn: true } : {}),
+  };
   switch (frame.type) {
     case 'session':
       return { ...base, kind: 'session.bound', sessionId: frame.session_id, resumed: frame.resumed === true };
@@ -219,6 +225,7 @@ export function translate(frame) {
         stopReason: frame.stop_reason ?? null,
         resumeRejected: frame.resume_rejected === true,
         error: frame.error ?? null,
+        ...(frame.after_turn === undefined ? {} : { afterTurn: frame.after_turn }),
       };
     case 'protocol_error':
       return { ...base, kind: 'run.failed', code: frame.code, message: frame.message ?? '' };

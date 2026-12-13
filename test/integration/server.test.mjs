@@ -1,0 +1,164 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { mkdtemp, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const repoRoot = path.resolve(here, '..', '..');
+const serverPath = path.join(repoRoot, 'app', 'server.mjs');
+
+async function startServer(t, { mode = 'normal', port }) {
+  const dataDir = await mkdtemp(path.join(os.tmpdir(), 'claw-ui-'));
+  const child = spawn(process.execPath, [serverPath], {
+    cwd: repoRoot,
+    env: {
+      ...process.env,
+      CLAW_MOCK: '1',
+      CLAW_MOCK_MODE: mode,
+      CLAW_UI_PORT: String(port),
+      CLAW_UI_DATA: dataDir,
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  const logs = [];
+  child.stdout.on('data', (chunk) => logs.push(chunk.toString()));
+  child.stderr.on('data', (chunk) => logs.push(chunk.toString()));
+
+  const base = `http://127.0.0.1:${port}`;
+  const deadline = Date.now() + 20_000;
+  while (Date.now() < deadline) {
+    try {
+      const response = await fetch(`${base}/api/state`);
+      if (response.ok) {
+        t.after(async () => {
+          child.kill();
+          await rm(dataDir, { recursive: true, force: true });
+        });
+        return { base, child, logs };
+      }
+    } catch {
+      // 还没起来
+    }
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+  child.kill();
+  throw new Error(`server did not start:\n${logs.join('')}`);
+}
+
+async function getJson(base, pathName, options) {
+  const response = await fetch(`${base}${pathName}`, {
+    headers: { 'content-type': 'application/json' },
+    ...options,
+  });
+  const body = await response.json();
+  assert.ok(response.ok, `${pathName} -> ${response.status} ${JSON.stringify(body)}`);
+  return body;
+}
+
+async function waitFor(base, conversationId, predicate, timeoutMs = 10_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const { events } = await getJson(base, `/api/conversations/${conversationId}/events`);
+    const found = events.find(predicate);
+    if (found) return events;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  throw new Error('waitFor timeout');
+}
+
+test('工作台 API：建会话 → 发消息 → 事件落盘（含自发反馈）', async (t) => {
+  const { base } = await startServer(t, { port: 8801 });
+
+  const state = await getJson(base, '/api/state');
+  assert.equal(state.mock, true);
+  assert.ok(state.settings.selfFeedback.enabled, '自发反馈默认开启');
+  assert.ok(state.settings.model, '启动时自动选定模型');
+
+  const { conversation } = await getJson(base, '/api/conversations', {
+    method: 'POST',
+    body: JSON.stringify({ title: 'api-probe' }),
+  });
+  assert.match(conversation.id, /^conv-/);
+
+  const turn = await getJson(base, '/api/turn', {
+    method: 'POST',
+    body: JSON.stringify({ conversationId: conversation.id, text: '你好' }),
+  });
+  assert.match(turn.turnId, /^turn-/);
+
+  const events = await waitFor(base, conversation.id, (event) => event.kind === 'turn.ended');
+  const ended = events.find((event) => event.kind === 'turn.ended');
+  assert.equal(ended.status, 'completed');
+  assert.equal(ended.afterTurn?.status, 'completed', '自发反馈结果随轮次返回');
+  assert.ok(events.some((event) => event.afterTurn === true), '小动作的帧带 after_turn 标记');
+
+  const read = await getJson(base, `/api/conversations/${conversation.id}/events`);
+  assert.ok(read.events.length > 5, '事件可回放');
+});
+
+test('工作台 API：审批卡交互（手动允许）', async (t) => {
+  const { base } = await startServer(t, { mode: 'approval', port: 8802 });
+  await getJson(base, '/api/settings', {
+    method: 'PUT',
+    body: JSON.stringify({ permission: 'ask' }),
+  });
+
+  const { conversation } = await getJson(base, '/api/conversations', {
+    method: 'POST',
+    body: JSON.stringify({ title: 'approval-probe' }),
+  });
+  await getJson(base, '/api/turn', {
+    method: 'POST',
+    body: JSON.stringify({ conversationId: conversation.id, text: '写文件' }),
+  });
+
+  const requested = await waitFor(base, conversation.id, (event) => event.kind === 'approval.requested');
+  const approval = requested.find((event) => event.kind === 'approval.requested');
+  assert.ok(approval.approvalId);
+
+  const state = await getJson(base, '/api/state');
+  assert.deepEqual(state.pendingApprovals, [approval.approvalId]);
+
+  await getJson(base, '/api/approvals', {
+    method: 'POST',
+    body: JSON.stringify({ approvalId: approval.approvalId, decision: 'allow' }),
+  });
+
+  const done = await waitFor(base, conversation.id, (event) => event.kind === 'approval.decided');
+  const decided = done.find((event) => event.kind === 'approval.decided');
+  assert.equal(decided.decision, 'allow');
+  assert.equal(decided.reason, 'user');
+
+  const finished = await waitFor(base, conversation.id, (event) => event.kind === 'turn.ended');
+  assert.equal(finished.find((event) => event.kind === 'turn.ended').ok, true);
+});
+
+test('工作台 API：设置持久化', async (t) => {
+  const { base } = await startServer(t, { port: 8803 });
+  const updated = await getJson(base, '/api/settings', {
+    method: 'PUT',
+    body: JSON.stringify({ permission: 'never', selfFeedback: { enabled: false }, theme: 'dark' }),
+  });
+  assert.equal(updated.settings.permission, 'never');
+  assert.equal(updated.settings.theme, 'dark');
+  assert.equal(updated.settings.selfFeedback.enabled, false);
+
+  const state = await getJson(base, '/api/state');
+  assert.equal(state.selfFeedback.enabled, false, '核心已同步自发反馈开关');
+  assert.equal(state.settings.permission, 'never');
+});
+
+test('工作台静态页面可加载', async (t) => {
+  const { base } = await startServer(t, { port: 8804 });
+  const page = await fetch(`${base}/`);
+  assert.equal(page.status, 200);
+  const html = await page.text();
+  assert.match(html, /Claw 工作台/);
+  const bundle = await fetch(`${base}/bundle.js`);
+  assert.equal(bundle.status, 200);
+  const js = await bundle.text();
+  assert.match(js, /claw-messages|createStream/);
+});

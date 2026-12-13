@@ -226,6 +226,7 @@ export class RuntimeClient {
     model = null,
     reasoningEffort = null,
     approvalPolicy = null,
+    afterTurn = null,
     turnTimeoutMs = 0,
   }) {
     if (!this.isAlive) throw Object.assign(new Error('runtime is not ready'), { code: ERROR_CODES.RUNTIME_EXIT });
@@ -286,6 +287,7 @@ export class RuntimeClient {
       model,
       reasoningEffort,
       approvalPolicy,
+      afterTurn,
     });
     if (!this.send(command)) {
       finish({
@@ -371,6 +373,7 @@ export class RuntimeClient {
       stopReason: event.stopReason,
       resumeRejected: event.resumeRejected,
       error: event.error,
+      afterTurn: event.afterTurn ?? null,
       events,
     };
   }

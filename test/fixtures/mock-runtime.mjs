@@ -127,7 +127,20 @@ async function runTurn(command) {
       output_tokens: 7,
       cache_read_tokens: 0,
     });
-    sendResult(requestId, sessionId, 'completed', { output: 'hello, I am Claw.', stop_reason: 'completed' });
+
+    // 自发反馈：主回合结束后追加一次「小动作」，帧带 after_turn 标记。
+    let afterTurn;
+    if (command.after_turn?.prompt) {
+      write({ v: 1, type: 'thinking', request_id: requestId, content: '回顾中…', after_turn: true });
+      write({ v: 1, type: 'text', request_id: requestId, content: '记下：mock 观察。', after_turn: true });
+      afterTurn = { status: 'completed', output: '记下：mock 观察。' };
+    }
+
+    sendResult(requestId, sessionId, 'completed', {
+      output: 'hello, I am Claw.',
+      stop_reason: 'completed',
+      ...(afterTurn === undefined ? {} : { after_turn: afterTurn }),
+    });
   } finally {
     busy = false;
     activeRequest = null;

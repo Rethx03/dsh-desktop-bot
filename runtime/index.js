@@ -89,6 +89,7 @@ class StdioServer {
     this.bridge = null;
     this.offApproval = null;
     this.activeRequestId = null;
+    this.afterTurnPhase = false;
   }
 
   log(message) {
@@ -97,7 +98,8 @@ class StdioServer {
 
   write(frame) {
     if (this.closed) return;
-    process.stdout.write(`${JSON.stringify({ v: PROTOCOL_VERSION, ...frame })}\n`);
+    const tagged = this.afterTurnPhase && frame.type !== 'result' ? { ...frame, after_turn: true } : frame;
+    process.stdout.write(`${JSON.stringify({ v: PROTOCOL_VERSION, ...tagged })}\n`);
   }
 
   protocolError(code, message, requestId) {
@@ -261,23 +263,51 @@ class StdioServer {
       await this.ctx.sessions.flush(agent.session);
 
       const cancelledByHost = this.cancelRequested === requestId;
+      let status = statusOf(turnEnd, cancelledByHost);
+      const mainTurnEnd = turnEnd;
+      const mainText = assistantText;
+      let afterTurn = null;
+
+      // 自发反馈：主回合成功结束后，在同一会话里追加一次「小动作」。
+      // 这是协议层能力（execute.after_turn），不是 UI 假动画。
+      const afterPrompt = command.after_turn?.prompt;
+      if (afterPrompt && status === 'completed' && !cancelledByHost) {
+        assistantText = '';
+        turnEnd = null;
+        this.afterTurnPhase = true;
+        try {
+          agent.followup(this.modules.createUserMessage({
+            content: [{ type: 'text', text: afterPrompt }],
+            source: { kind: 'user' },
+          }));
+          await agent.whenIdle();
+          await this.ctx.sessions.flush(agent.session);
+          afterTurn = { status: statusOf(turnEnd, false), output: assistantText };
+        } catch (error) {
+          afterTurn = { status: 'failed', output: assistantText, error: errorFacts(error, 'CLAW_AFTER_TURN_FAILED') };
+        } finally {
+          this.afterTurnPhase = false;
+        }
+        if (this.cancelRequested === requestId) status = 'cancelled';
+      }
+
       this.cancelRequested = null;
-      const status = statusOf(turnEnd, cancelledByHost);
       this.write({
         type: 'result',
         request_id: requestId,
         status,
         session_id: sessionId,
-        output: assistantText,
-        stop_reason: turnEnd?.kind ?? 'unknown',
+        output: mainText,
+        stop_reason: mainTurnEnd?.kind ?? 'unknown',
         resume_rejected: Boolean(resumed === false && command.__wasResume),
+        ...(afterTurn === null ? {} : { after_turn: afterTurn }),
         ...(status === 'failed'
           ? {
-              error: turnEnd?.kind === 'error' && turnEnd.error
-                ? { code: turnEnd.error.code ?? 'CLAW_TURN_FAILED', message: turnEnd.error.message ?? 'model error' }
-                : turnEnd?.kind === 'aborted'
+              error: mainTurnEnd?.kind === 'error' && mainTurnEnd.error
+                ? { code: mainTurnEnd.error.code ?? 'CLAW_TURN_FAILED', message: mainTurnEnd.error.message ?? 'model error' }
+                : mainTurnEnd?.kind === 'aborted'
                   ? { code: 'CLAW_CANCELLED_UNEXPECTEDLY', message: 'runtime cancelled a turn that the host did not cancel' }
-                  : { code: 'CLAW_TURN_FAILED', message: `turn ended with reason "${turnEnd?.kind ?? 'unknown'}"` },
+                  : { code: 'CLAW_TURN_FAILED', message: `turn ended with reason "${mainTurnEnd?.kind ?? 'unknown'}"` },
             }
           : {}),
       });

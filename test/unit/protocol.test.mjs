@@ -74,6 +74,26 @@ test('models 命令与帧', () => {
   assert.equal(parseLine('{"v":1,"type":"models"}').ok, false);
 });
 
+test('after_turn 只在提供 prompt 时进入命令', () => {
+  const base = { requestId: 'r', sessionId: 's', cwd: 'C:\\w', prompt: 'p' };
+  assert.equal('after_turn' in buildExecute(base), false);
+  const withAfter = buildExecute({ ...base, afterTurn: { prompt: '回顾一下' } });
+  assert.deepEqual(withAfter.after_turn, { prompt: '回顾一下' });
+});
+
+test('translate 标记 after_turn 帧并传递 result 摘要', () => {
+  const frame = translate({ type: 'text', request_id: 'r', content: 'x', after_turn: true });
+  assert.equal(frame.afterTurn, true);
+
+  const result = translate({
+    type: 'result',
+    request_id: 'r',
+    status: 'completed',
+    after_turn: { status: 'completed', output: '观察' },
+  });
+  assert.deepEqual(result.afterTurn, { status: 'completed', output: '观察' });
+});
+
 test('错误码是稳定契约', () => {
   assert.equal(ERROR_CODES.MISSING_RESULT, 'CLAW_MISSING_RESULT');
   assert.equal(ERROR_CODES.RESUME_REJECTED, 'CLAW_RESUME_REJECTED');

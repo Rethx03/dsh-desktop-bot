@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Claw 工作台</title>
+<link rel="stylesheet" href="./bundle.css" />
+<link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+<div class="app">
+  <aside class="rail">
+    <div class="avatar" id="avatar" aria-label="Claw"></div>
+    <button class="btn btn--primary" id="new-chat" type="button">新对话</button>
+    <div class="conv-list" id="conv-list" role="list"></div>
+    <div class="rail-foot">
+      <button class="btn btn--ghost" id="open-settings" type="button">设置</button>
+    </div>
+  </aside>
+
+  <main class="main">
+    <header class="topbar">
+      <span class="topbar-title" id="topbar-title">新对话</span>
+      <span class="status" id="status">就绪</span>
+    </header>
+    <div class="stream" id="stream"></div>
+    <form class="composer" id="composer">
+      <textarea id="input" rows="1" placeholder="说点什么…（Enter 发送，Shift+Enter 换行）"></textarea>
+      <button class="btn btn--primary" type="submit" id="send">发送</button>
+    </form>
+  </main>
+</div>
+
+<div class="modal" id="settings-modal" hidden>
+  <div class="modal-card">
+    <nav class="modal-nav">
+      <button type="button" class="nav-item" data-pane="appearance">形象</button>
+      <button type="button" class="nav-item is-active" data-pane="general">常规</button>
+      <button type="button" class="nav-item" data-pane="connection">连接</button>
+      <button type="button" class="nav-item" data-pane="permissions">权限</button>
+      <button type="button" class="nav-item" data-pane="about">关于</button>
+    </nav>
+    <div class="modal-body">
+      <section class="pane" data-pane="appearance" hidden>
+        <h2>形象</h2>
+        <p class="hint">形象只影响渲染，不进入执行链路。</p>
+        <div class="preset-grid" id="preset-grid"></div>
+        <div class="row">
+          <span class="row-label">状态预览</span>
+          <div class="row-control">
+            <button class="btn btn--ghost" type="button" data-avatar-state="thinking">思考</button>
+            <button class="btn btn--ghost" type="button" data-avatar-state="streaming">输出</button>
+            <button class="btn btn--ghost" type="button" data-avatar-state="finished">完成</button>
+            <button class="btn btn--ghost" type="button" data-avatar-state="idle">空闲</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="pane" data-pane="general" hidden>
+        <h2>常规</h2>
+        <div class="row">
+          <span class="row-label">主题</span>
+          <div class="row-control seg" id="theme-seg">
+            <button type="button" data-theme="light">浅色</button>
+            <button type="button" data-theme="dark">深色</button>
+          </div>
+        </div>
+        <div class="row">
+          <span class="row-label">自发反馈</span>
+          <div class="row-control">
+            <button class="switch" id="self-feedback" type="button" role="switch" aria-checked="true"><span class="knob"></span></button>
+          </div>
+        </div>
+        <p class="hint">开启后，每轮回复结束会在同一会话里追加一次「小动作」，由协议层的 <code>after_turn</code> 驱动。</p>
+      </section>
+
+      <section class="pane" data-pane="connection" hidden>
+        <h2>连接</h2>
+        <div class="row">
+          <span class="row-label">账号</span>
+          <div class="row-control"><span class="value" id="account-status">由 DeepSeek Harness 管理</span></div>
+        </div>
+        <div class="row">
+          <span class="row-label">模型</span>
+          <div class="row-control"><select id="model-select"></select></div>
+        </div>
+        <div class="row">
+          <span class="row-label">检查连接</span>
+          <div class="row-control"><button class="btn btn--ghost" id="check-connection" type="button">检查</button><span class="value" id="check-result"></span></div>
+        </div>
+      </section>
+
+      <section class="pane" data-pane="permissions" hidden>
+        <h2>权限</h2>
+        <div class="row">
+          <span class="row-label">权限模式</span>
+          <div class="row-control seg" id="permission-seg">
+            <button type="button" data-permission="never">自动执行</button>
+            <button type="button" data-permission="ask">每次确认</button>
+          </div>
+        </div>
+        <div class="row">
+          <span class="row-label">工作区</span>
+          <div class="row-control"><span class="value" id="workspace-path"></span></div>
+        </div>
+      </section>
+
+      <section class="pane" data-pane="about" hidden>
+        <h2>关于</h2>
+        <div class="row"><span class="row-label">版本</span><span class="value" id="about-version"></span></div>
+        <div class="row"><span class="row-label">运行时</span><span class="value" id="about-runtime"></span></div>
+      </section>
+    </div>
+    <button class="btn btn--ghost modal-close" id="close-settings" type="button">关闭</button>
+  </div>
+</div>
+
+<script type="module" src="./bundle.js"></script>
+</body>
+</html>

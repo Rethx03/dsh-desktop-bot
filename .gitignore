@@ -5,4 +5,7 @@ node_modules/
 .tmp/
 .e2e-workspace/
 .e2e-data/
+.app-data/
+app/public/bundle.js
+app/public/bundle.css
 *.log

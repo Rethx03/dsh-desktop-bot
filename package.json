@@ -14,6 +14,13 @@
     "e2e": "node scripts/e2e-real-runtime.mjs",
     "e2e:core": "node scripts/e2e-core.mjs",
     "e2e:approval": "node scripts/e2e-approval.mjs",
-    "profile:install": "node scripts/install-profile.mjs"
+    "profile:install": "node scripts/install-profile.mjs",
+    "ui:build": "node app/build.mjs",
+    "ui:start": "node app/server.mjs"
+  },
+  "dependencies": {
+    "blobmark": "file:../lib/blobmark-0.4.0.tgz",
+    "claw-messages": "file:../lib/claw-messages-0.1.0.tgz",
+    "esbuild": "^0.28.2"
   }
 }

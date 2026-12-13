@@ -1,0 +1,339 @@
+import { createStream } from 'claw-messages';
+import 'claw-messages/styles.css';
+import { mountBlobMark, AVATAR_PRESETS } from 'blobmark/vanilla';
+import 'blobmark/style.css';
+import { ChatModel } from '../../src/ui/chat-model.js';
+
+const $ = (id) => document.getElementById(id);
+const streamEl = $('stream');
+const entryNodes = new Map();
+
+let model = new ChatModel();
+let avatar = null;
+let stream = null;
+let state = null;
+let activeConversationId = null;
+
+/* ---------------- API ---------------- */
+
+async function api(path, options = {}) {
+  const response = await fetch(path, {
+    headers: { 'content-type': 'application/json' },
+    ...options,
+  });
+  if (!response.ok) {
+    const body = await response.json().catch(() => ({}));
+    throw new Error(body.error ?? `${response.status}`);
+  }
+  return response.json();
+}
+
+function setStatus(text) {
+  $('status').textContent = text;
+}
+
+/* ---------------- 消息流 ---------------- */
+
+function ensureStream() {
+  if (stream) return stream;
+  stream = createStream(streamEl, {
+    theme: state?.settings?.theme ?? 'light',
+    markdown: true,
+    onAction(action) {
+      if (action.type === 'ask.answer') {
+        void api('/api/approvals', {
+          method: 'POST',
+          body: JSON.stringify({ approvalId: action.item.id, decision: action.value }),
+        }).catch((error) => setStatus(`审批失败：${error.message}`));
+        return;
+      }
+      if (action.type === 'action' && action.label === '新开会话') {
+        void newConversation();
+      }
+    },
+  });
+  return stream;
+}
+
+function applyActions(actions) {
+  const s = ensureStream();
+  for (const action of actions) {
+    if (action.op === 'append') {
+      const message = action.message;
+      if (message.kind === 'text' && message.role === 'bot') {
+        const controller = s.beginText({ role: 'bot' });
+        if (message.text) controller.push(message.text);
+        entryNodes.set(message.id, { controller });
+        continue;
+      }
+      if (message.kind === 'thinking') {
+        const controller = s.beginThinking();
+        if (message.text) controller.push(message.text);
+        entryNodes.set(message.id, { controller });
+        continue;
+      }
+      const node = s.append(message);
+      entryNodes.set(message.id, { node });
+      continue;
+    }
+    if (action.op === 'push') {
+      entryNodes.get(action.id)?.controller?.push(action.text);
+      continue;
+    }
+    if (action.op === 'finish') {
+      const entry = entryNodes.get(action.id);
+      if (entry?.controller) {
+        entry.controller.finish();
+        entry.controller = null;
+      }
+      continue;
+    }
+    if (action.op === 'update') {
+      const entry = entryNodes.get(action.id);
+      const message = model.messages.find((item) => item.id === action.id);
+      if (!entry || !message) continue;
+      if (entry.node) entry.node = s.update(entry.node, message);
+      continue;
+    }
+  }
+}
+
+function renderAvatarState(kind) {
+  if (!avatar) return;
+  const map = {
+    'turn.started': 'listening',
+    'reasoning.delta': 'thinking',
+    'assistant.delta': 'streaming',
+    'tool.started': 'working',
+    'approval.requested': 'waiting',
+    'turn.ended': 'finished',
+    'session.lost': 'failed',
+    'run.failed': 'failed',
+  };
+  const next = map[kind];
+  if (!next) return;
+  avatar.setState(next);
+  if (kind === 'turn.ended') setTimeout(() => avatar?.setState('idle'), 1200);
+}
+
+/* ---------------- 会话 ---------------- */
+
+async function refreshConversations() {
+  const body = await api('/api/conversations');
+  const list = $('conv-list');
+  list.innerHTML = '';
+  for (const conversation of body.conversations) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = `conv${conversation.id === activeConversationId ? ' is-active' : ''}`;
+    button.textContent = conversation.title;
+    button.addEventListener('click', () => void openConversation(conversation.id));
+    list.appendChild(button);
+  }
+  if (body.conversations.length === 0) {
+    const empty = document.createElement('p');
+    empty.className = 'hint';
+    empty.textContent = '还没有对话';
+    list.appendChild(empty);
+  }
+}
+
+async function openConversation(id) {
+  activeConversationId = id;
+  const conversation = state.conversations.find((item) => item.id === id);
+  $('topbar-title').textContent = conversation?.title ?? '对话';
+  const { events } = await api(`/api/conversations/${id}/events`);
+  model = new ChatModel();
+  entryNodes.clear();
+  ensureStream();
+  stream.clear();
+  for (const event of events) model.apply(event);
+  stream.render(model.messages);
+  await refreshConversations();
+}
+
+async function newConversation() {
+  const body = await api('/api/conversations', { method: 'POST', body: JSON.stringify({ title: `对话 ${new Date().toLocaleTimeString()}` }) });
+  state = await api('/api/state');
+  activeConversationId = body.conversation.id;
+  await openConversation(body.conversation.id);
+  $('input').focus();
+}
+
+async function send(text) {
+  if (!activeConversationId) await newConversation();
+  setStatus('思考中…');
+  await api('/api/turn', {
+    method: 'POST',
+    body: JSON.stringify({ conversationId: activeConversationId, text }),
+  });
+}
+
+/* ---------------- 事件流 ---------------- */
+
+function connectEvents() {
+  const source = new EventSource('/api/events');
+  source.onmessage = (message) => {
+    const event = JSON.parse(message.data);
+    if (event.conversationId !== activeConversationId) return;
+    applyActions(model.apply(event));
+    renderAvatarState(event.kind);
+    if (event.kind === 'turn.ended') setStatus(event.ok ? '就绪' : '出错');
+    if (event.kind === 'turn.started') setStatus('思考中…');
+  };
+  source.onerror = () => setStatus('与本地服务的连接断开，重试中…');
+}
+
+/* ---------------- 设置 ---------------- */
+
+function mountAvatar(presetId) {
+  const preset = AVATAR_PRESETS[presetId] ?? AVATAR_PRESETS.classic;
+  if (avatar) avatar.destroy();
+  $('avatar').innerHTML = '';
+  avatar = mountBlobMark($('avatar'), { preset: presetId in AVATAR_PRESETS ? presetId : 'classic', size: 56 });
+}
+
+function renderPresetGrid() {
+  const grid = $('preset-grid');
+  grid.innerHTML = '';
+  for (const [id, preset] of Object.entries(AVATAR_PRESETS)) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = `preset${id === state.settings.avatar?.preset ? ' is-active' : ''}`;
+    button.textContent = preset.labelZh;
+    button.title = preset.descriptionZh;
+    button.addEventListener('click', async () => {
+      await api('/api/settings', { method: 'PUT', body: JSON.stringify({ avatar: { preset: id } }) });
+      state.settings.avatar = { preset: id };
+      mountAvatar(id);
+      renderPresetGrid();
+    });
+    grid.appendChild(button);
+  }
+}
+
+async function renderModelSelect() {
+  const { providers } = await api('/api/models');
+  const select = $('model-select');
+  select.innerHTML = '';
+  for (const provider of providers) {
+    const group = document.createElement('optgroup');
+    group.label = provider.name ?? provider.provider;
+    for (const entry of provider.models) {
+      const option = document.createElement('option');
+      option.value = `${provider.provider}/${entry.id}`;
+      option.textContent = entry.name ?? entry.id;
+      if (state.settings.model && state.settings.model.provider === provider.provider && state.settings.model.id === entry.id) option.selected = true;
+      group.appendChild(option);
+    }
+    select.appendChild(group);
+  }
+  $('check-result').textContent = `${providers.reduce((sum, item) => sum + item.models.length, 0)} 个模型`;
+}
+
+function wireSettings() {
+  $('open-settings').addEventListener('click', () => {
+    $('settings-modal').hidden = false;
+    renderPresetGrid();
+    void renderModelSelect();
+  });
+  $('close-settings').addEventListener('click', () => { $('settings-modal').hidden = true; });
+  for (const nav of document.querySelectorAll('.modal-nav .nav-item')) {
+    nav.addEventListener('click', () => {
+      for (const item of document.querySelectorAll('.modal-nav .nav-item')) item.classList.toggle('is-active', item === nav);
+      for (const pane of document.querySelectorAll('.modal-body .pane')) pane.hidden = true;
+      const pane = document.querySelector(`.modal-body .pane[data-pane="${nav.dataset.pane}"]`);
+      if (pane) pane.hidden = false;
+    });
+  }
+  for (const button of document.querySelectorAll('#theme-seg button')) {
+    button.addEventListener('click', async () => {
+      const theme = button.dataset.theme;
+      document.documentElement.dataset.theme = theme;
+      await api('/api/settings', { method: 'PUT', body: JSON.stringify({ theme }) });
+      state.settings.theme = theme;
+      if (stream) stream.clear();
+    });
+  }
+  $('self-feedback').addEventListener('click', async () => {
+    const next = $('self-feedback').getAttribute('aria-checked') !== 'true';
+    $('self-feedback').setAttribute('aria-checked', String(next));
+    await api('/api/settings', { method: 'PUT', body: JSON.stringify({ selfFeedback: { enabled: next } }) });
+  });
+  for (const button of document.querySelectorAll('#permission-seg button')) {
+    button.addEventListener('click', async () => {
+      const permission = button.dataset.permission;
+      await api('/api/settings', { method: 'PUT', body: JSON.stringify({ permission }) });
+      state.settings.permission = permission;
+      syncSettingsControls();
+    });
+  }
+  $('model-select').addEventListener('change', async () => {
+    const [provider, id] = $('model-select').value.split('/');
+    await api('/api/settings', { method: 'PUT', body: JSON.stringify({ model: { provider, id } }) });
+    state.settings.model = { provider, id };
+  });
+  $('check-connection').addEventListener('click', async () => {
+    $('check-result').textContent = '检查中…';
+    try {
+      const { providers } = await api('/api/models');
+      $('check-result').textContent = `正常 · ${providers.reduce((sum, item) => sum + item.models.length, 0)} 个模型`;
+    } catch (error) {
+      $('check-result').textContent = `失败：${error.message}`;
+    }
+  });
+  for (const button of document.querySelectorAll('[data-avatar-state]')) {
+    button.addEventListener('click', () => avatar?.setState(button.dataset.avatarState));
+  }
+}
+
+function syncSettingsControls() {
+  document.documentElement.dataset.theme = state.settings.theme;
+  for (const button of document.querySelectorAll('#theme-seg button')) button.classList.toggle('is-active', button.dataset.theme === state.settings.theme);
+  for (const button of document.querySelectorAll('#permission-seg button')) button.classList.toggle('is-active', button.dataset.permission === state.settings.permission);
+  $('self-feedback').setAttribute('aria-checked', String(state.settings.selfFeedback.enabled));
+  $('workspace-path').textContent = state.workspace ?? '—';
+  $('about-version').textContent = state.version ?? '—';
+  $('about-runtime').textContent = state.mock ? 'mock runtime' : 'DeepSeek Harness';
+}
+
+/* ---------------- 启动 ---------------- */
+
+async function boot() {
+  state = await api('/api/state');
+  syncSettingsControls();
+  mountAvatar(state.settings.avatar?.preset ?? 'classic');
+  wireSettings();
+  ensureStream();
+  await refreshConversations();
+  const first = state.conversations[0];
+  if (first) await openConversation(first.id);
+  if (!new URLSearchParams(location.search).has('noevents')) connectEvents();
+
+  if (new URLSearchParams(location.search).has('settings')) {
+    $('settings-modal').hidden = false;
+    renderPresetGrid();
+    void renderModelSelect();
+  }
+
+  $('new-chat').addEventListener('click', () => void newConversation());
+  $('composer').addEventListener('submit', (event) => {
+    event.preventDefault();
+    const text = $('input').value.trim();
+    if (!text) return;
+    $('input').value = '';
+    void send(text).catch((error) => setStatus(`发送失败：${error.message}`));
+  });
+  $('input').addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' && !event.shiftKey) {
+      event.preventDefault();
+      $('composer').requestSubmit();
+    }
+  });
+}
+
+boot().catch((error) => {
+  console.error(error);
+  setStatus(`启动失败：${error.message}`);
+  document.title = `启动失败：${error.message}`;
+});

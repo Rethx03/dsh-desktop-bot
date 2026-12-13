@@ -20,6 +20,11 @@ export const CORE_ERRORS = Object.freeze({
   RUNTIME_DOWN: 'CLAW_RUNTIME_DOWN',
 });
 
+/** 自发反馈的默认动作：只产出短观察，不调工具。 */
+export const DEFAULT_SELF_FEEDBACK_PROMPT =
+  '回顾刚才这一轮，用一句不超过 40 字的话写下一个值得记住的观察或后续提醒；' +
+  '如果没有值得记的，只回复「无」。不要调用任何工具。';
+
 function coreError(code, message) {
   return Object.assign(new Error(message), { code });
 }
@@ -31,6 +36,7 @@ export class ClawCore {
   #onApproval;
   #approvalTimeoutMs;
   #turnTimeoutMs;
+  #selfFeedback;
   #queue = [];
   #active = null;
   #listeners = new Map();
@@ -44,6 +50,7 @@ export class ClawCore {
     onApproval = null,
     approvalTimeoutMs = 300_000,
     turnTimeoutMs = 600_000,
+    selfFeedback = null,
   }) {
     if (!store) throw new Error('ClawCore requires a store');
     if (typeof clientFactory !== 'function') throw new Error('ClawCore requires a clientFactory');
@@ -52,6 +59,10 @@ export class ClawCore {
     this.#onApproval = onApproval;
     this.#approvalTimeoutMs = approvalTimeoutMs;
     this.#turnTimeoutMs = turnTimeoutMs;
+    this.#selfFeedback = {
+      enabled: selfFeedback?.enabled === true,
+      prompt: selfFeedback?.prompt ?? DEFAULT_SELF_FEEDBACK_PROMPT,
+    };
   }
 
   /** 便捷构造：store + 默认 RuntimeClient 工厂。 */
@@ -112,6 +123,17 @@ export class ClawCore {
     return this.#client.listModels(options);
   }
 
+  /** 自发反馈：开关与提示词。返回当前配置。 */
+  setSelfFeedback({ enabled, prompt } = {}) {
+    if (typeof enabled === 'boolean') this.#selfFeedback.enabled = enabled;
+    if (typeof prompt === 'string' && prompt.trim() !== '') this.#selfFeedback.prompt = prompt;
+    return { ...this.#selfFeedback };
+  }
+
+  getSelfFeedback() {
+    return { ...this.#selfFeedback };
+  }
+
   /* ---------------- 会话 ---------------- */
 
   async createConversation({ title, cwd } = {}) {
@@ -136,6 +158,11 @@ export class ClawCore {
   /** 最近 N 轮，首屏用。 */
   async history(conversationId, limit = 20) {
     return recentTurns(await this.transcript(conversationId), limit);
+  }
+
+  /** 原始事件流（UI 重放与调试用）。 */
+  async events(conversationId) {
+    return this.#store.readEvents(conversationId);
   }
 
   /** 会话丢失后，由用户显式选择「重新开始」：换一个新的 session_id。 */
@@ -264,13 +291,16 @@ export class ClawCore {
     const decision = this.#onApproval
       ? await this.#decideByHandler(frame)
       : await this.#waitForManualAnswer(frame.approval_id);
-    this.#emit({
+    const decided = {
       kind: 'approval.decided',
       conversationId: active?.conversationId,
       approvalId: frame.approval_id,
       decision: decision.decision,
       reason: decision.reason,
-    });
+    };
+    // 核心自产的事件也要落盘，否则 UI 重开/轮询会看不到审批结论。
+    if (active?.conversationId) await this.#persist(active.conversationId, decided);
+    this.#emit(decided);
     return decision.decision;
   }
 
@@ -366,6 +396,7 @@ export class ClawCore {
         model: job.model,
         reasoningEffort: job.reasoningEffort,
         approvalPolicy: job.approvalPolicy,
+        afterTurn: this.#selfFeedback.enabled ? { prompt: this.#selfFeedback.prompt } : null,
         turnTimeoutMs: this.#turnTimeoutMs,
       });
       job.requestId = handle.requestId;
@@ -384,13 +415,16 @@ export class ClawCore {
         stopReason: outcome.stopReason,
         error: outcome.error,
         resumeRejected: outcome.resumeRejected,
+        afterTurn: outcome.afterTurn ?? null,
       };
       await this.#persist(conversationId, ended);
       this.#emit(ended);
 
       if (outcome.resumeRejected) {
         await this.#store.patchConversation(conversationId, { state: 'broken', sessionLost: true, turnCount: conversation.turnCount + 1 });
-        this.#emit({ kind: 'session.lost', conversationId, sessionId, error: outcome.error });
+        const lost = { kind: 'session.lost', conversationId, sessionId, error: outcome.error };
+        await this.#persist(conversationId, lost);
+        this.#emit(lost);
       } else {
         await this.#store.patchConversation(conversationId, {
           state: outcome.status === 'cancelled' ? 'idle' : outcome.ok ? 'idle' : 'failed',
