@@ -1,0 +1,64 @@
+{
+  "at": "2026-12-13T12:33:36.975Z",
+  "decision": "deny",
+  "prompt": "请用 pwsh 工具执行命令 \"echo claw-approval-test\"，并且必须在工具参数里显式传入 sandbox_permissions 等于 \"danger-full-access\"。不要使用其它工具，执行完成后用一句话说明结果。",
+  "approvalsRequested": [
+    {
+      "tool": "pwsh",
+      "summary": "escalate sandbox to danger-full-access: 用户明确要求以 danger-full-access 模式执行这条 echo 命令以验证审批流程。",
+      "options": [
+        "allow",
+        "allow_session",
+        "deny"
+      ]
+    }
+  ],
+  "approvalsDecided": [
+    {
+      "decision": "deny",
+      "reason": "user"
+    }
+  ],
+  "outcome": {
+    "ok": true,
+    "status": "completed",
+    "error": null
+  },
+  "checks": [
+    {
+      "name": "轮次正常结束",
+      "ok": true,
+      "detail": "completed "
+    },
+    {
+      "name": "收到 approval.requested",
+      "ok": true,
+      "detail": "1 次"
+    },
+    {
+      "name": "回传了 approval.decided",
+      "ok": true,
+      "detail": "deny/user"
+    },
+    {
+      "name": "审批带工具名",
+      "ok": true,
+      "detail": "pwsh"
+    },
+    {
+      "name": "审批带决定项",
+      "ok": true,
+      "detail": "allow|allow_session|deny"
+    },
+    {
+      "name": "决策与配置一致",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "本轮有工具调用记录",
+      "ok": true,
+      "detail": ""
+    }
+  ]
+}

@@ -1,0 +1,117 @@
+{
+  "at": "2026-12-13T12:33:30.401Z",
+  "bootMs": 1784,
+  "turn1Ms": 5360,
+  "turn2Ms": 1045,
+  "turn3Ms": 2466,
+  "transcriptTurns": 3,
+  "conversation": {
+    "id": "conv-6de1ee82-1afe-40f8-abc6-39207038fe3e",
+    "title": "e2e",
+    "cwd": "D:\\workspace\\dsh-desktop-bot\\dsh-desktop-bot\\.e2e-workspace",
+    "sessionId": "claw-5af8a136-843b-4889-af41-35bc19564898",
+    "state": "idle",
+    "sessionLost": false,
+    "turnCount": 3,
+    "createdAt": "2026-12-13T12:33:19.069Z",
+    "updatedAt": "2026-12-13T12:33:30.056Z"
+  },
+  "persistedEvents": 144,
+  "checks": [
+    {
+      "name": "模型目录可读",
+      "ok": true,
+      "detail": "2 个 provider"
+    },
+    {
+      "name": "目录包含本次使用的模型",
+      "ok": true,
+      "detail": "deepseek-account/deepseek-flash"
+    },
+    {
+      "name": "第 1 轮完成",
+      "ok": true,
+      "detail": "completed "
+    },
+    {
+      "name": "session 由 Claw 生成",
+      "ok": true,
+      "detail": "claw-5af8a136-843b-4889-af41-35bc19564898"
+    },
+    {
+      "name": "第 1 轮后会话 idle 且 turnCount=1",
+      "ok": true,
+      "detail": "idle/1"
+    },
+    {
+      "name": "有工具调用事件",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "工作目录出现产物",
+      "ok": true,
+      "detail": "core-notes.md"
+    },
+    {
+      "name": "第 2 轮完成",
+      "ok": true,
+      "detail": "completed "
+    },
+    {
+      "name": "两轮同一 session",
+      "ok": true,
+      "detail": "claw-5af8a136-843b-4889-af41-35bc19564898 / claw-5af8a136-843b-4889-af41-35bc19564898"
+    },
+    {
+      "name": "记得上一轮文件名",
+      "ok": true,
+      "detail": "core-notes.md"
+    },
+    {
+      "name": "第 2 轮更快（热进程）",
+      "ok": true,
+      "detail": "1045ms vs 5360ms"
+    },
+    {
+      "name": "第 2 轮后 turnCount=2",
+      "ok": true,
+      "detail": "2"
+    },
+    {
+      "name": "重启后仍能完成",
+      "ok": true,
+      "detail": "completed "
+    },
+    {
+      "name": "重启后 resume 同一 session",
+      "ok": true,
+      "detail": "claw-5af8a136-843b-4889-af41-35bc19564898"
+    },
+    {
+      "name": "重启后记忆仍在",
+      "ok": true,
+      "detail": "core-notes.md"
+    },
+    {
+      "name": "事件回放得到 3 轮",
+      "ok": true,
+      "detail": "3 轮"
+    },
+    {
+      "name": "回放里工具记录完整",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "事件已落盘",
+      "ok": true,
+      "detail": "144 条"
+    },
+    {
+      "name": "会话列表可读",
+      "ok": true,
+      "detail": ""
+    }
+  ]
+}
