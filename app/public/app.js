@@ -154,9 +154,10 @@ function applyActions(actions) {
     if (action.op === 'append') {
       const message = action.message;
       if (message.kind === 'text' && message.role === 'bot') {
-        const controller = s.beginText({ role: 'bot' });
-        if (message.text) controller.push(message.text);
-        entryNodes.set(message.id, { controller });
+        // bot 回复：不用 beginText（它流式阶段只写纯文本、结束才渲染 markdown），
+        // 而是维护 DOM 节点，边流边按节流重绘 markdown。
+        const node = s.append(message);
+        entryNodes.set(message.id, { node, streamingMarkdown: true, messageId: message.id, timer: null, dirty: null });
         continue;
       }
       if (message.kind === 'thinking') {
@@ -171,7 +172,15 @@ function applyActions(actions) {
       continue;
     }
     if (action.op === 'push') {
-      entryNodes.get(action.id)?.controller?.push(action.text);
+      const entry = entryNodes.get(action.id);
+      if (entry?.controller) {
+        entry.controller.push(action.text);
+        continue;
+      }
+      if (entry?.streamingMarkdown) {
+        const message = model.messages.find((item) => item.id === action.id);
+        if (message) scheduleMarkdownRedraw(entry, message);
+      }
       continue;
     }
     if (action.op === 'finish') {
@@ -179,6 +188,11 @@ function applyActions(actions) {
       if (entry?.controller) {
         entry.controller.finish();
         entry.controller = null;
+        continue;
+      }
+      if (entry?.streamingMarkdown) {
+        flushMarkdownRedraw(entry);
+        entry.streamingMarkdown = false;
       }
       continue;
     }
@@ -217,6 +231,34 @@ function stickToBottom(force = false) {
     element.scrollTop = element.scrollHeight;
     updateScrollAffordance();
   });
+}
+
+/* 流式 Markdown：按节流重绘，别每个 token 都跑一遍 marked。 */
+const MARKDOWN_REDRAW_MS = 70;
+
+function scheduleMarkdownRedraw(entry, message) {
+  entry.dirty = message;
+  if (entry.timer) return;
+  entry.timer = setTimeout(() => {
+    entry.timer = null;
+    const target = entry.dirty;
+    entry.dirty = null;
+    if (!target || !stream) return;
+    entry.node = stream.update(entry.node, target);
+    stickToBottom();
+  }, MARKDOWN_REDRAW_MS);
+}
+
+function flushMarkdownRedraw(entry) {
+  if (entry.timer) {
+    clearTimeout(entry.timer);
+    entry.timer = null;
+  }
+  const target = entry.dirty ?? model.messages.find((item) => item.id === entry.messageId);
+  entry.dirty = null;
+  if (!target || !stream) return;
+  entry.node = stream.update(entry.node, target);
+  stickToBottom();
 }
 
 function renderAvatarState(kind) {
