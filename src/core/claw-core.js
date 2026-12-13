@@ -195,14 +195,16 @@ export class ClawCore {
    *   - result 在该轮真正结束后 resolve 为 outcome；
    *   - 事件通过 onEvent(conversationId) 实时推送。
    */
-  send(conversationId, prompt, { model = null, reasoningEffort = null, approvalPolicy = null } = {}) {
+  send(conversationId, prompt, { model = null, reasoningEffort = null, approvalPolicy = null, attachments = null } = {}) {
     if (this.#closed) throw coreError(CORE_ERRORS.CLOSED, 'core is closed');
     const conversation = this.#store.getConversation(conversationId);
     if (!conversation) throw coreError(CORE_ERRORS.UNKNOWN_CONVERSATION, `unknown conversation: ${conversationId}`);
     if (conversation.sessionLost) {
       throw coreError(CORE_ERRORS.SESSION_LOST, 'this conversation lost its DSH session; call resetSession() to start a new one');
     }
-    if (typeof prompt !== 'string' || prompt.trim() === '') throw new Error('prompt must be a non-empty string');
+    const hasAttachments = Array.isArray(attachments) && attachments.length > 0;
+    if (typeof prompt !== 'string') throw new Error('prompt must be a string');
+    if (prompt.trim() === '' && !hasAttachments) throw new Error('prompt must be a non-empty string');
     const queued = this.#queue.some((job) => job.conversationId === conversationId) ||
       this.#active?.conversationId === conversationId;
     if (queued) throw coreError(CORE_ERRORS.CONVERSATION_BUSY, 'this conversation already has a running or queued turn');
@@ -214,7 +216,17 @@ export class ClawCore {
       resolve = res;
       reject = rej;
     });
-    this.#queue.push({ turnId, conversationId, prompt, model, reasoningEffort, approvalPolicy, resolve, reject });
+    this.#queue.push({
+      turnId,
+      conversationId,
+      prompt,
+      model,
+      reasoningEffort,
+      approvalPolicy,
+      attachments: hasAttachments ? attachments : null,
+      resolve,
+      reject,
+    });
     this.#pump();
     return { turnId, result };
   }
@@ -452,7 +464,16 @@ export class ClawCore {
       }
       conversation = await this.#store.patchConversation(conversationId, { state: 'running' });
 
-      const started = { kind: 'turn.started', turnId, conversationId, sessionId, prompt };
+      const started = {
+        kind: 'turn.started',
+        turnId,
+        conversationId,
+        sessionId,
+        prompt,
+        ...(job.attachments
+          ? { attachments: job.attachments.map((item) => ({ kind: item.kind, name: item.name ?? '' })) }
+          : {}),
+      };
       await this.#persist(conversationId, started);
       this.#emit(started);
 
@@ -464,6 +485,7 @@ export class ClawCore {
         reasoningEffort: job.reasoningEffort,
         approvalPolicy: job.approvalPolicy,
         afterTurn: this.#selfFeedback.enabled ? { prompt: this.#selfFeedback.prompt } : null,
+        attachments: job.attachments,
         turnTimeoutMs: this.#turnTimeoutMs,
       });
       job.requestId = handle.requestId;

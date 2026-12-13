@@ -72,6 +72,7 @@ export function buildExecute({
   reasoningEffort,
   approvalPolicy,
   afterTurn,
+  attachments,
 }) {
   return {
     v: PROTOCOL_VERSION,
@@ -84,6 +85,7 @@ export function buildExecute({
     ...(reasoningEffort ? { reasoning_effort: reasoningEffort } : {}),
     ...(approvalPolicy ? { approval_policy: approvalPolicy } : {}),
     ...(afterTurn?.prompt ? { after_turn: { prompt: afterTurn.prompt } } : {}),
+    ...(attachments?.length ? { attachments } : {}),
   };
 }
 

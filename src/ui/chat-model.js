@@ -21,6 +21,7 @@ export class ChatModel {
   #toolById = new Map();
   #askById = new Map();
   #agentsId = null;
+  #failureId = null;
 
   get messages() {
     return this.#messages;
@@ -40,8 +41,14 @@ export class ChatModel {
         this.#openText = null;
         this.#openThinking = null;
         this.#agentsId = null;
+        this.#failureId = null;
         {
-          const message = { id: nextId('user'), kind: 'text', role: 'user', text: event.prompt ?? '' };
+          // 附件名跟着用户消息一起显示，回放时也能看到当时发了什么。
+          const names = (event.attachments ?? []).map((item) => item.name).filter(Boolean);
+          const text = [String(event.prompt ?? '').trim(), names.length > 0 ? `附件：${names.join('、')}` : '']
+            .filter(Boolean)
+            .join('\n\n');
+          const message = { id: nextId('user'), kind: 'text', role: 'user', text };
           this.#messages.push(message);
           return [{ op: 'append', message }];
         }
@@ -51,7 +58,8 @@ export class ChatModel {
         if (this.#openText) return [];
         const actions = [];
         if (!this.#openThinking) {
-          const message = { id: nextId('think'), kind: 'thinking', text: '', done: false, label: '正在思考' };
+          // 不写 label：组件按 done 自己切换「正在思考 / 已思考」。
+          const message = { id: nextId('think'), kind: 'thinking', text: '', done: false };
           this.#messages.push(message);
           this.#openThinking = message.id;
           actions.push({ op: 'append', message });
@@ -113,8 +121,8 @@ export class ChatModel {
         const message = {
           id: event.approvalId,
           kind: 'ask',
+          // 标题里已经写了动作，不再挂一个同文的 capability 标签。
           title: `需要确认：${toolLabel(event.tool)}`,
-          capability: toolLabel(event.tool),
           target: event.summary ?? '',
           status: 'pending',
           danger: false,
@@ -219,16 +227,41 @@ export class ChatModel {
       case 'turn.ended': {
         const actions = this.#closeOpen();
         if (event.status !== 'completed') {
-          const notice = {
-            id: nextId('notice'),
-            kind: 'notice',
-            title: event.status === 'cancelled' ? '已停止' : '这一轮没有完成',
-            detail: event.error?.message ?? event.error?.code ?? '',
-            tone: event.status === 'cancelled' ? 'warn' : 'fail',
-          };
-          this.#messages.push(notice);
-          actions.push({ op: 'append', message: notice });
+          // 轮次没收尾，不该还有卡片停在「进行中 / 等确认」：
+          // 工具卡收成已取消；被停掉时还挂着的审批就地收成已拒绝，别留一排点不动的按钮。
+          for (const tool of this.#toolById.values()) {
+            if (tool.status !== 'run') continue;
+            tool.status = 'idle';
+            actions.push({ op: 'update', id: tool.id });
+          }
+          if (event.status === 'cancelled') {
+            for (const ask of this.#askById.values()) {
+              if (ask.status !== 'pending') continue;
+              Object.assign(ask, { status: 'denied', reason: '已停止' });
+              actions.push({ op: 'update', id: ask.id });
+            }
+          }
         }
+        if (event.status !== 'completed' && !event.resumeRejected) {
+          const failure = this.#failureId ? this.#messages.find((item) => item.id === this.#failureId) : null;
+          if (failure) {
+            // 这一轮确实失败了：给已经那张「运行出错」补上重试，不再追加一张同义卡。
+            Object.assign(failure, { tone: 'fail', actions: ['重试'] });
+            actions.push({ op: 'update', id: failure.id });
+          } else {
+            const notice = {
+              id: nextId('notice'),
+              kind: 'notice',
+              title: event.status === 'cancelled' ? '已停止' : '这一轮没有完成',
+              detail: event.error?.message ?? event.error?.code ?? '',
+              tone: event.status === 'cancelled' ? 'warn' : 'fail',
+              actions: event.status === 'cancelled' ? undefined : ['重试'],
+            };
+            this.#messages.push(notice);
+            actions.push({ op: 'append', message: notice });
+          }
+        }
+        this.#failureId = null;
         return actions;
       }
 
@@ -246,15 +279,16 @@ export class ChatModel {
       }
 
       case 'run.failed': {
+        // 先记下这张卡：轮次若以失败收场，由它代表这次失败（turn.ended 不再补一张）。
         const notice = {
           id: nextId('notice'),
           kind: 'notice',
           title: '运行出错',
           detail: `${event.code ?? ''} ${event.message ?? ''}`.trim(),
           tone: 'warn',
-          actions: ['重试'],
         };
         this.#messages.push(notice);
+        this.#failureId = notice.id;
         return [{ op: 'append', message: notice }];
       }
 

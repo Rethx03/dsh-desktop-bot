@@ -137,6 +137,35 @@ test('工作台 API：审批卡交互（手动允许）', async (t) => {
   assert.equal(finished.find((event) => event.kind === 'turn.ended').ok, true);
 });
 
+test('工作台 API：停止进行中的一轮', async (t) => {
+  const { base } = await startServer(t, { mode: 'slow', port: 8808 });
+
+  const { conversation } = await getJson(base, '/api/conversations', {
+    method: 'POST',
+    body: JSON.stringify({ title: 'cancel-probe' }),
+  });
+  await getJson(base, '/api/turn', {
+    method: 'POST',
+    body: JSON.stringify({ conversationId: conversation.id, text: '慢任务' }),
+  });
+  await waitFor(base, conversation.id, (event) => event.kind === 'turn.started');
+
+  const cancelled = await getJson(base, '/api/cancel', {
+    method: 'POST',
+    body: JSON.stringify({ conversationId: conversation.id }),
+  });
+  assert.equal(cancelled.ok, true);
+
+  const ended = await waitFor(base, conversation.id, (event) => event.kind === 'turn.ended');
+  assert.equal(ended.find((event) => event.kind === 'turn.ended').status, 'cancelled');
+
+  const again = await getJson(base, '/api/cancel', {
+    method: 'POST',
+    body: JSON.stringify({ conversationId: conversation.id }),
+  });
+  assert.equal(again.ok, false, '没有在跑的轮次时返回 ok:false');
+});
+
 test('工作台 API：设置持久化', async (t) => {
   const { base } = await startServer(t, { port: 8803 });
   const updated = await getJson(base, '/api/settings', {
@@ -291,4 +320,37 @@ test('源码仓库里的旧会话拒绝执行（防止 agent 改源码）', asyn
   assert.equal(response.status, 409);
   const body = await response.json();
   assert.match(body.error, /源码仓库/);
+});
+
+test('附件：校验类型与数量，正常附件进入 turn.started', async (t) => {
+  const { base } = await startServer(t, { port: 8811, mock: true, mockMode: 'chat' });
+  const { conversation } = await getJson(base, '/api/conversations', {
+    method: 'POST',
+    body: JSON.stringify({ title: 'attach-probe' }),
+  });
+  const turn = (body) =>
+    fetch(`${base}/api/turn`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ conversationId: conversation.id, ...body }),
+    });
+
+  const badKind = await turn({ text: '', attachments: [{ kind: 'video', data: 'AAAA' }] });
+  assert.equal(badKind.status, 400);
+
+  const tooMany = await turn({
+    text: '',
+    attachments: Array.from({ length: 9 }, () => ({ kind: 'file', data: 'AAAA', name: 'x.txt' })),
+  });
+  assert.equal(tooMany.status, 413);
+
+  const accepted = await turn({
+    text: '看看这个',
+    attachments: [{ kind: 'file', name: 'notes.md', mediaType: 'text/markdown', data: Buffer.from('hi').toString('base64') }],
+  });
+  assert.equal(accepted.status, 202);
+
+  const events = await waitFor(base, conversation.id, (event) => event.kind === 'turn.ended');
+  const started = events.find((event) => event.kind === 'turn.started');
+  assert.deepEqual(started.attachments, [{ kind: 'file', name: 'notes.md' }]);
 });

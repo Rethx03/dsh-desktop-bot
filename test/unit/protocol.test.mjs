@@ -145,6 +145,19 @@ test('image 帧', () => {
   assert.equal(parseLine('{"v":1,"type":"image","request_id":"r"}').ok, false);
 });
 
+test('execute 携带附件', () => {
+  const command = buildExecute({
+    requestId: 'r1',
+    sessionId: 's1',
+    cwd: 'C:\\ws',
+    prompt: '看图',
+    attachments: [{ kind: 'image', name: 'a.png', mediaType: 'image/png', data: 'AAAA' }],
+  });
+  assert.equal(command.attachments.length, 1);
+  assert.equal(command.attachments[0].kind, 'image');
+  assert.equal(buildExecute({ requestId: 'r', sessionId: 's', cwd: 'c', prompt: 'p' }).attachments, undefined);
+});
+
 test('错误码是稳定契约', () => {
   assert.equal(ERROR_CODES.MISSING_RESULT, 'CLAW_MISSING_RESULT');
   assert.equal(ERROR_CODES.RESUME_REJECTED, 'CLAW_RESUME_REJECTED');

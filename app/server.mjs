@@ -185,15 +185,32 @@ export async function startServer(options = {}) {
         if (isInside(repoRoot, conversation.cwd)) {
           return json(res, 409, { error: '这个会话的工作区在源码仓库里，已停用；请在新工作区开一个新对话' });
         }
+        const attachments = Array.isArray(body.attachments) ? body.attachments : null;
+        if (attachments) {
+          if (attachments.length > 8) return json(res, 413, { error: '一条消息最多 8 个附件' });
+          let total = 0;
+          for (const item of attachments) {
+            if (item?.kind !== 'image' && item?.kind !== 'file') return json(res, 400, { error: '附件类型不对' });
+            if (typeof item.data !== 'string' || item.data === '') return json(res, 400, { error: '附件缺少内容' });
+            total += Buffer.byteLength(item.data, 'base64');
+          }
+          if (total > 20 * 1024 * 1024) return json(res, 413, { error: '附件总大小超过 20MB' });
+        }
         try {
           const turn = core.send(conversation.id, body.text, {
             model: settings.model,
             approvalPolicy: settings.permission,
+            attachments,
           });
           return json(res, 202, { turnId: turn.turnId });
         } catch (error) {
           return json(res, 409, { error: error.message, code: error.code });
         }
+      }
+      if (pathname === '/api/cancel' && req.method === 'POST') {
+        // 停止当前轮次：没有在跑的轮次时返回 ok:false，UI 据此收起运行态。
+        const body = await readBody(req);
+        return json(res, 200, { ok: core.cancel(body.conversationId) });
       }
       if (pathname === '/api/approvals' && req.method === 'POST') {
         const body = await readBody(req);

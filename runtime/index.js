@@ -212,8 +212,9 @@ class StdioServer {
   async execute(command) {
     const requestId = command.request_id;
     const sessionId = command.session_id;
-    if (!requestId || !sessionId || !command.prompt || !command.cwd) {
-      this.protocolError('CLAW_INVALID_COMMAND', 'execute requires request_id, session_id, prompt and cwd', requestId);
+    const hasAttachments = Array.isArray(command.attachments) && command.attachments.length > 0;
+    if (!requestId || !sessionId || (!command.prompt && !hasAttachments) || !command.cwd) {
+      this.protocolError('CLAW_INVALID_COMMAND', 'execute requires request_id, session_id, cwd and prompt or attachments', requestId);
       return;
     }
     this.busy = true;
@@ -280,7 +281,7 @@ class StdioServer {
       };
 
       agent.followup(this.modules.createUserMessage({
-        content: [{ type: 'text', text: command.prompt }],
+        content: await this.buildUserContent(command),
         source: { kind: 'user' },
       }));
       await agent.whenIdle();
@@ -449,6 +450,43 @@ class StdioServer {
         this.log(`image read failed: ${errorFacts(error, 'IMAGE_READ_FAILED').message}`);
       }
     }
+  }
+
+  /**
+   * 把协议里的附件（base64）变成 DSH 用户消息的内容块：
+   * - image → attachments.saveImage → { type:'image', attachment }
+   * - file  → attachments.admitEncodedFile → { type:'file', attachment }
+   * 这是 DSH 自己的内容块契约，不是 Claw 自造的。
+   */
+  async buildUserContent(command) {
+    const content = [];
+    if (command.prompt) content.push({ type: 'text', text: command.prompt });
+    const attachments = Array.isArray(command.attachments) ? command.attachments : [];
+    if (attachments.length === 0) return content;
+
+    const service = this.ctx.get('attachments');
+    if (!service) {
+      throw Object.assign(new Error('attachments service is unavailable in this profile'), { code: 'ATTACHMENTS_UNAVAILABLE' });
+    }
+
+    for (const item of attachments) {
+      if (item.kind === 'image') {
+        const bytes = Buffer.from(String(item.data ?? ''), 'base64');
+        const ref = await service.saveImage({
+          data: new Uint8Array(bytes),
+          mediaType: item.mediaType,
+          ...(item.name ? { name: item.name } : {}),
+        });
+        content.push({ type: 'image', attachment: ref });
+      } else if (item.kind === 'file') {
+        const ref = await service.admitEncodedFile({
+          data: String(item.data ?? ''),
+          ...(item.name ? { name: item.name } : {}),
+        });
+        content.push({ type: 'file', attachment: ref });
+      }
+    }
+    return content;
   }
 
   /**

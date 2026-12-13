@@ -37,7 +37,7 @@ Claw 核心与 `claw-runtime`（跑在 DSH profile 里的插件）之间唯一�
 
 | type | 字段 | 说明 |
 |---|---|---|
-| `execute` | `v, type, request_id, session_id, cwd, prompt, model?{provider,id}, reasoning_effort?, approval_policy?` | `session_id` 由 **Claw 生成**；runtime 依存在与否决定 create / resume |
+| `execute` | `v, type, request_id, session_id, cwd, prompt, model?{provider,id}, reasoning_effort?, approval_policy?, attachments?[]{kind,name,mediaType,data}` | `session_id` 由 **Claw 生成**；runtime 依存在与否决定 create / resume。`attachments[].data` 是裸 base64；image 走 `ctx.attachments.saveImage`，file 走 `admitEncodedFile` |
 | `cancel` | `v, type, request_id` | 只中止模型推进，不回滚已执行工具 |
 | `approval_reply` | `v, type, approval_id, decision` | `allow ∈ allow / allow_session / deny` |
 | `question_reply` | `v, type, ask_id, answers[]{id, selected[], custom?}或 null` | null 表示用户未回答，runtime 交给下一个应答者 |

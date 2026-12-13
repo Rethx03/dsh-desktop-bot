@@ -6,7 +6,11 @@ import { ChatModel } from '../../src/ui/chat-model.js';
 
 const $ = (id) => document.getElementById(id);
 const streamEl = $('stream');
+const scrollerEl = $('scroller');
 const entryNodes = new Map();
+const convButtons = new Map();
+const CHECK_ICON =
+  '<svg class="menu-check" width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M3 7.4 5.8 10 11 4.4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 
 let model = new ChatModel();
 let avatar = null;
@@ -14,7 +18,24 @@ let stream = null;
 let state = null;
 let activeConversationId = null;
 let activeTurn = false;
+let stopping = false;
 let pendingTheme = null;
+let toastTimer = null;
+let eventsDown = false;
+let settingsTimer = null;
+let modelCatalog = null; // null = 还没读过目录
+let modelCatalogError = '';
+let modelMenu = null;
+let menuOpen = false;
+let menuActive = -1;
+let menuTimer = null;
+let pendingAttachments = [];
+let attachSeq = 0;
+let attachMenuOpen = false;
+
+/** 与 runtime 的 saveImage / admitEncodedFile 对齐：图片只收这四种。 */
+const IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
+const MAX_ATTACH_BYTES = 8 * 1024 * 1024;
 
 /* ---------------- API ---------------- */
 
@@ -30,8 +51,32 @@ async function api(path, options = {}) {
   return response.json();
 }
 
-function setStatus(text) {
-  $('status').textContent = text;
+/**
+ * 一次性提示：浮在输入框上方，几秒后自己消失。
+ * duration 传 0 表示常驻，直到下一次 notify / hideToast。
+ */
+function notify(text, { tone = '', duration = 4200 } = {}) {
+  const toast = $('toast');
+  toast.textContent = text;
+  toast.dataset.tone = tone;
+  toast.dataset.open = 'true';
+  clearTimeout(toastTimer);
+  toastTimer = duration > 0 ? setTimeout(hideToast, duration) : null;
+}
+
+function hideToast() {
+  clearTimeout(toastTimer);
+  toastTimer = null;
+  $('toast').dataset.open = 'false';
+}
+
+/** 链接一律交给系统浏览器；浏览器调试时退化为新标签页。 */
+function openExternal(url) {
+  if (window.clawShell?.openExternal) {
+    void window.clawShell.openExternal(url);
+    return;
+  }
+  window.open(url, '_blank', 'noopener,noreferrer');
 }
 
 /* ---------------- 消息流 ---------------- */
@@ -46,7 +91,7 @@ function ensureStream(theme = state?.settings?.theme ?? 'dark') {
         void api('/api/approvals', {
           method: 'POST',
           body: JSON.stringify({ approvalId: action.item.id, decision: action.value }),
-        }).catch((error) => setStatus(`审批失败：${error.message}`));
+        }).catch((error) => notify(`审批失败：${error.message}`, { tone: 'fail' }));
         return;
       }
       if (action.type === 'choice.pick') {
@@ -56,11 +101,19 @@ function ensureStream(theme = state?.settings?.theme ?? 'dark') {
             askId: action.item.id,
             answers: [{ id: action.item.questionId, selected: [action.value] }],
           }),
-        }).catch((error) => setStatus(`提交选择失败：${error.message}`));
+        }).catch((error) => notify(`提交选择失败：${error.message}`, { tone: 'fail' }));
+        return;
+      }
+      if (action.type === 'link.open') {
+        openExternal(action.url);
         return;
       }
       if (action.type === 'action' && action.label === '新开会话') {
         void newConversation();
+        return;
+      }
+      if (action.type === 'action' && action.label === '重试') {
+        retryLastPrompt();
       }
     },
   });
@@ -81,11 +134,14 @@ function resetStreamForTheme(theme) {
   streamEl.removeAttribute('data-theme');
   const next = ensureStream(theme);
   next.render(model.messages);
+  syncEmpty();
+  rebuildPromptRail();
   stickToBottom(true);
 }
 
 function applyActions(actions) {
   const s = ensureStream();
+  let userAppended = false;
   for (const action of actions) {
     if (action.op === 'append') {
       const message = action.message;
@@ -101,6 +157,7 @@ function applyActions(actions) {
         entryNodes.set(message.id, { controller });
         continue;
       }
+      if (message.kind === 'text' && message.role === 'user') userAppended = true;
       const node = s.append(message);
       entryNodes.set(message.id, { node });
       continue;
@@ -131,16 +188,26 @@ function applyActions(actions) {
       continue;
     }
   }
-  if (actions.length > 0) stickToBottom();
+  if (actions.length > 0) {
+    syncEmpty();
+    stickToBottom();
+    if (userAppended) rebuildPromptRail();
+  }
+}
+
+/** 没有消息时给一句开场白，有消息就收起来。 */
+function syncEmpty() {
+  $('stream-empty').hidden = model.messages.length > 0;
 }
 
 /** 贴底跟随；用户主动往上翻时不打扰。 */
 function stickToBottom(force = false) {
-  const element = streamEl;
+  const element = scrollerEl;
   const nearBottom = element.scrollHeight - element.scrollTop - element.clientHeight < 120;
   if (!force && !nearBottom) return;
   requestAnimationFrame(() => {
     element.scrollTop = element.scrollHeight;
+    updateScrollAffordance();
   });
 }
 
@@ -183,26 +250,50 @@ function wireShell() {
 
 /* ---------------- 会话 ---------------- */
 
+/** 就地刷新会话列表：按钮不重建，选中态才能平滑过渡，鼠标悬停也不闪。 */
 async function refreshConversations() {
   const body = await api('/api/conversations');
   const list = $('conv-list');
-  list.innerHTML = '';
   const conversations = sortConversations(body.conversations);
-  for (const conversation of conversations) {
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.className = `conv${conversation.id === activeConversationId ? ' is-active' : ''}`;
-    button.textContent = conversation.title;
+  const seen = new Set();
+  conversations.forEach((conversation, index) => {
+    let button = convButtons.get(conversation.id);
+    if (!button) {
+      button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'conv';
+      button.addEventListener('click', () => void openConversation(conversation.id));
+      convButtons.set(conversation.id, button);
+    }
+    if (button.textContent !== conversation.title) button.textContent = conversation.title;
     button.title = `工作区：${conversation.cwd}`;
-    button.addEventListener('click', () => void openConversation(conversation.id));
-    list.appendChild(button);
+    button.classList.toggle('is-active', conversation.id === activeConversationId);
+    seen.add(conversation.id);
+    if (list.children[index] !== button) list.insertBefore(button, list.children[index] ?? null);
+  });
+  for (const [id, button] of convButtons) {
+    if (seen.has(id)) continue;
+    button.remove();
+    convButtons.delete(id);
   }
-  if (body.conversations.length === 0) {
+  const hint = list.querySelector('.conv-empty');
+  if (conversations.length > 0) hint?.remove();
+  if (conversations.length === 0 && !hint) {
     const empty = document.createElement('p');
-    empty.className = 'row-hint';
+    empty.className = 'conv-empty';
     empty.textContent = '还没有对话';
     list.appendChild(empty);
   }
+}
+
+/** 切换会话时标题淡入。 */
+function setTitle(text) {
+  const title = $('topbar-title');
+  if (title.textContent === text) return;
+  title.textContent = text;
+  title.classList.remove('is-swapping');
+  void title.offsetWidth; // 强制重排，让动画重新播一遍
+  title.classList.add('is-swapping');
 }
 
 /** 最近的会话在前；列表和默认打开都用这个顺序。 */
@@ -213,15 +304,24 @@ function sortConversations(conversations) {
 async function openConversation(id) {
   activeConversationId = id;
   const conversation = state.conversations.find((item) => item.id === id);
-  $('topbar-title').textContent = conversation?.title ?? '对话';
+  setTitle(conversation?.title ?? '对话');
   const { events } = await api(`/api/conversations/${id}/events`);
+  // 连点两个会话时，慢的那个响应不该盖掉后点的那个。
+  if (activeConversationId !== id) return;
   model = new ChatModel();
   entryNodes.clear();
   ensureStream();
   stream.clear();
   for (const event of events) model.apply(event);
   stream.render(model.messages);
+  syncEmpty();
+  rebuildPromptRail();
   stickToBottom(true);
+  updateScrollAffordance();
+  // 回放里最后一轮还没收尾（刷新时正在跑）：恢复运行态。
+  const started = events.findLastIndex((event) => event.kind === 'turn.started');
+  const ended = events.findLastIndex((event) => event.kind === 'turn.ended');
+  setRunning(started > ended);
   await refreshConversations();
 }
 
@@ -236,36 +336,69 @@ async function newConversation() {
   $('input').focus();
 }
 
-async function send(text) {
+async function send(text, attachments = null) {
   if (!activeConversationId) await newConversation();
-  setStatus('思考中…');
   stickToBottom(true);
   await api('/api/turn', {
     method: 'POST',
-    body: JSON.stringify({ conversationId: activeConversationId, text }),
+    body: JSON.stringify({ conversationId: activeConversationId, text, ...(attachments?.length ? { attachments } : {}) }),
   });
+}
+
+/** 重试：把这一轮的用户消息原样再发一次。 */
+function retryLastPrompt() {
+  const lastUser = [...model.messages].reverse().find((item) => item.kind === 'text' && item.role === 'user');
+  if (!lastUser?.text || activeTurn) return;
+  setRunning(true);
+  void send(lastUser.text).catch((error) => {
+    setRunning(false);
+    notify(`重试失败：${error.message}`, { tone: 'fail' });
+  });
+}
+
+/** 停止当前这一轮。服务端已经没有在跑的轮次时，本地状态跟着收。 */
+async function stop() {
+  if (!activeConversationId || stopping) return;
+  stopping = true;
+  $('composer').dataset.stopping = 'true';
+  $('send').setAttribute('aria-label', '正在停止…');
+  syncSendState();
+  try {
+    const { ok } = await api('/api/cancel', {
+      method: 'POST',
+      body: JSON.stringify({ conversationId: activeConversationId }),
+    });
+    if (!ok) setRunning(false);
+  } catch (error) {
+    stopping = false;
+    $('composer').dataset.stopping = 'false';
+    $('send').setAttribute('aria-label', '停止');
+    syncSendState();
+    notify(`停止失败：${error.message}`, { tone: 'fail' });
+  }
 }
 
 /* ---------------- 事件流 ---------------- */
 
 function connectEvents() {
   const source = new EventSource('/api/events');
+  source.onopen = () => {
+    if (!eventsDown) return;
+    eventsDown = false;
+    hideToast();
+  };
   source.onmessage = (message) => {
     const event = JSON.parse(message.data);
     if (event.conversationId !== activeConversationId) return;
-    if (event.kind === 'turn.started') activeTurn = true;
+    if (event.kind === 'turn.started') setRunning(true);
     applyActions(model.apply(event));
     renderAvatarState(event.kind);
-    if (event.kind === 'turn.started') setStatus('思考中…');
     if (event.kind === 'turn.ended') {
-      activeTurn = false;
+      setRunning(false);
       const afterText = event.afterTurn?.status === 'completed' ? String(event.afterTurn.output ?? '').trim() : '';
       if (event.ok && afterText && !/^无[\s。.!！]*$/.test(afterText)) {
-        // 自发反馈是后台动作，不占消息卡：只在状态栏短暂显示。
-        setStatus(`小动作：${afterText}`);
-        setTimeout(() => setStatus('就绪'), 5000);
-      } else {
-        setStatus(event.ok ? '就绪' : '出错');
+        // 自发反馈是后台动作，不占消息卡：只在输入框上方短暂提示。
+        notify(`小动作：${afterText}`, { duration: 5000 });
       }
       if (pendingTheme) {
         const theme = pendingTheme;
@@ -274,7 +407,11 @@ function connectEvents() {
       }
     }
   };
-  source.onerror = () => setStatus('与本地服务的连接断开，重试中…');
+  source.onerror = () => {
+    if (eventsDown) return;
+    eventsDown = true;
+    notify('与本地服务的连接断开，重试中…', { tone: 'warn', duration: 0 });
+  };
 }
 
 /* ---------------- 设置 ---------------- */
@@ -285,44 +422,257 @@ function mountAvatar(presetId) {
   avatar = mountBlobMark($('avatar'), { preset: presetId in AVATAR_PRESETS ? presetId : 'classic', size: 56 });
 }
 
+/** 预设网格只建一次，之后就地切换选中态：边框颜色能过渡，键盘焦点也不会丢。 */
 function renderPresetGrid() {
   const grid = $('preset-grid');
-  grid.innerHTML = '';
-  for (const [id, preset] of Object.entries(AVATAR_PRESETS)) {
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.className = `preset${id === state.settings.avatar?.preset ? ' is-active' : ''}`;
-    button.textContent = preset.labelZh;
-    button.title = preset.descriptionZh;
-    button.addEventListener('click', async () => {
-      await api('/api/settings', { method: 'PUT', body: JSON.stringify({ avatar: { preset: id } }) });
-      state.settings.avatar = { preset: id };
-      mountAvatar(id);
-      renderPresetGrid();
-    });
-    grid.appendChild(button);
+  if (grid.childElementCount === 0) {
+    for (const [id, preset] of Object.entries(AVATAR_PRESETS)) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'preset';
+      button.dataset.preset = id;
+      button.textContent = preset.labelZh;
+      button.title = preset.descriptionZh;
+      button.addEventListener('click', () => void choosePreset(id));
+      grid.appendChild(button);
+    }
+  }
+  for (const button of grid.children) {
+    button.classList.toggle('is-active', button.dataset.preset === state.settings.avatar?.preset);
   }
 }
 
-async function renderModelSelect() {
-  const { providers } = await api('/api/models');
-  const select = $('model-select');
-  select.innerHTML = '';
-  for (const provider of providers) {
-    const group = document.createElement('optgroup');
-    group.label = provider.name ?? provider.provider;
-    for (const entry of provider.models) {
-      const option = document.createElement('option');
-      option.value = `${provider.provider}/${entry.id}`;
-      option.textContent = entry.name ?? entry.id;
-      if (state.settings.model && state.settings.model.provider === provider.provider && state.settings.model.id === entry.id) {
-        option.selected = true;
-      }
-      group.appendChild(option);
-    }
-    select.appendChild(group);
+/** 先换形象再落库；落库失败就换回去，不让界面和设置分家。 */
+async function choosePreset(id) {
+  if (id === state.settings.avatar?.preset) return;
+  const previous = state.settings.avatar?.preset ?? 'classic';
+  state.settings.avatar = { preset: id };
+  renderPresetGrid();
+  mountAvatar(id);
+  try {
+    await api('/api/settings', { method: 'PUT', body: JSON.stringify({ avatar: { preset: id } }) });
+  } catch (error) {
+    state.settings.avatar = { preset: previous };
+    renderPresetGrid();
+    mountAvatar(previous);
+    notify(`切换形象失败：${error.message}`, { tone: 'fail' });
   }
-  $('check-result').textContent = `${providers.reduce((sum, item) => sum + item.models.length, 0)} 个模型`;
+}
+
+/* ---------------- 模型下拉 ---------------- */
+
+function modelOptions() {
+  const options = [];
+  for (const provider of modelCatalog ?? []) {
+    for (const entry of provider.models) {
+      options.push({
+        value: `${provider.provider}/${entry.id}`,
+        label: entry.name ?? entry.id,
+        group: provider.name ?? provider.provider,
+      });
+    }
+  }
+  return options;
+}
+
+function currentModelValue() {
+  const current = state.settings.model;
+  return current ? `${current.provider}/${current.id}` : '';
+}
+
+function syncModelTrigger() {
+  const trigger = $('model-select');
+  const options = modelOptions();
+  const current = options.find((option) => option.value === currentModelValue());
+  let text;
+  if (modelCatalog === null) text = '加载中…';
+  else if (options.length === 0) text = modelCatalogError ? '读取失败' : '暂无模型';
+  else text = current?.label ?? '选择模型';
+  trigger.querySelector('.select-value').textContent = text;
+  trigger.disabled = options.length === 0;
+  trigger.title = current ? `${current.group} · ${current.label}` : '';
+}
+
+/** 读模型目录：成功就填下拉，失败就把原因写在「检查连接」那一行。 */
+async function loadModelCatalog() {
+  try {
+    const { providers } = await api('/api/models');
+    modelCatalog = providers;
+    modelCatalogError = '';
+    $('check-result').textContent = `${modelOptions().length} 个模型`;
+  } catch (error) {
+    modelCatalog = [];
+    modelCatalogError = error.message;
+    $('check-result').textContent = `失败：${error.message}`;
+  }
+  syncModelTrigger();
+  if (menuOpen) renderModelMenu();
+}
+
+function ensureModelMenu() {
+  if (modelMenu) return modelMenu;
+  modelMenu = document.createElement('div');
+  modelMenu.className = 'menu';
+  modelMenu.id = 'model-menu';
+  modelMenu.setAttribute('role', 'listbox');
+  modelMenu.setAttribute('aria-label', '模型');
+  modelMenu.hidden = true;
+  $('settings-modal').appendChild(modelMenu);
+  return modelMenu;
+}
+
+function renderModelMenu() {
+  const menu = ensureModelMenu();
+  const options = modelOptions();
+  menu.textContent = '';
+  let group = null;
+  options.forEach((option, index) => {
+    if (option.group !== group) {
+      group = option.group;
+      const heading = document.createElement('div');
+      heading.className = 'menu-group';
+      heading.textContent = group;
+      menu.appendChild(heading);
+    }
+    const item = document.createElement('div');
+    item.className = 'menu-item';
+    item.id = `model-option-${index}`;
+    item.setAttribute('role', 'option');
+    item.setAttribute('aria-selected', String(option.value === currentModelValue()));
+    const text = document.createElement('span');
+    text.className = 'menu-item-text';
+    text.textContent = option.label;
+    item.appendChild(text);
+    item.insertAdjacentHTML('beforeend', CHECK_ICON);
+    item.addEventListener('click', () => void chooseModel(option.value));
+    item.addEventListener('mousemove', () => setMenuActive(index, false));
+    menu.appendChild(item);
+  });
+}
+
+function setMenuActive(index, scroll = true) {
+  const items = modelMenu.querySelectorAll('.menu-item');
+  if (items.length === 0) return;
+  menuActive = (index + items.length) % items.length;
+  items.forEach((item, i) => item.classList.toggle('is-active', i === menuActive));
+  const active = items[menuActive];
+  $('model-select').setAttribute('aria-activedescendant', active.id);
+  if (scroll) active.scrollIntoView({ block: 'nearest' });
+}
+
+/** 贴着触发器放；下面放不下就翻到上面。 */
+function positionModelMenu() {
+  const menu = modelMenu;
+  const rect = $('model-select').getBoundingClientRect();
+  const gap = 6;
+  const margin = 8;
+  menu.style.minWidth = `${rect.width}px`;
+  const height = menu.offsetHeight;
+  const below = rect.bottom + gap;
+  const fitsBelow = below + height <= window.innerHeight - margin;
+  const fitsAbove = rect.top - gap - height >= margin;
+  const flip = !fitsBelow && fitsAbove;
+  menu.dataset.side = flip ? 'top' : 'bottom';
+  menu.style.top = `${flip ? rect.top - gap - height : below}px`;
+  const left = Math.min(rect.left, window.innerWidth - menu.offsetWidth - margin);
+  menu.style.left = `${Math.max(margin, left)}px`;
+}
+
+function openModelMenu() {
+  const trigger = $('model-select');
+  if (menuOpen || trigger.disabled) return;
+  renderModelMenu();
+  menuOpen = true;
+  trigger.setAttribute('aria-expanded', 'true');
+  modelMenu.hidden = false;
+  positionModelMenu();
+  // 先按收起态算一次样式，再切到展开态，这样才有过渡（不依赖 rAF）。
+  void modelMenu.offsetWidth;
+  modelMenu.setAttribute('data-open', 'true');
+  const index = modelOptions().findIndex((option) => option.value === currentModelValue());
+  setMenuActive(index < 0 ? 0 : index);
+}
+
+function closeModelMenu() {
+  if (!menuOpen) return;
+  menuOpen = false;
+  const trigger = $('model-select');
+  trigger.setAttribute('aria-expanded', 'false');
+  trigger.removeAttribute('aria-activedescendant');
+  modelMenu.setAttribute('data-open', 'false');
+  clearTimeout(menuTimer);
+  menuTimer = setTimeout(() => {
+    if (!menuOpen) modelMenu.hidden = true;
+  }, 180);
+}
+
+async function chooseModel(value) {
+  closeModelMenu();
+  if (value === currentModelValue()) return;
+  const previous = state.settings.model;
+  const [provider, id] = value.split('/');
+  state.settings.model = { provider, id };
+  syncModelTrigger();
+  try {
+    await api('/api/settings', { method: 'PUT', body: JSON.stringify({ model: { provider, id } }) });
+  } catch (error) {
+    state.settings.model = previous;
+    syncModelTrigger();
+    notify(`切换模型失败：${error.message}`, { tone: 'fail' });
+  }
+}
+
+function wireModelMenu() {
+  const trigger = $('model-select');
+  const menu = ensureModelMenu();
+  // 点菜单里的空白处不抢焦点：键盘导航要一直挂在触发器上
+  menu.addEventListener('mousedown', (event) => event.preventDefault());
+  trigger.addEventListener('click', () => {
+    // 键盘的 Enter / 空格在 keydown 里已经 preventDefault，不会再合成点击
+    if (menuOpen) closeModelMenu();
+    else openModelMenu();
+  });
+  trigger.addEventListener('keydown', (event) => {
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      if (!menuOpen) openModelMenu();
+      else setMenuActive(menuActive + (event.key === 'ArrowDown' ? 1 : -1));
+      return;
+    }
+    if (event.key === 'Home' || event.key === 'End') {
+      if (!menuOpen) return;
+      event.preventDefault();
+      setMenuActive(event.key === 'Home' ? 0 : modelOptions().length - 1);
+      return;
+    }
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault();
+      if (!menuOpen) {
+        openModelMenu();
+        return;
+      }
+      const option = modelOptions()[menuActive];
+      if (option) void chooseModel(option.value);
+      return;
+    }
+    if (event.key === 'Escape') {
+      if (!menuOpen) return;
+      // 菜单开着时 Esc 只关菜单，不连带关掉设置
+      event.preventDefault();
+      event.stopPropagation();
+      closeModelMenu();
+      return;
+    }
+    if (event.key === 'Tab') closeModelMenu();
+  });
+  document.addEventListener('pointerdown', (event) => {
+    if (!menuOpen) return;
+    if (menu.contains(event.target) || trigger.contains(event.target)) return;
+    closeModelMenu();
+  });
+  // 容器滚动或窗口变化时跟着触发器走，不让它悬在半空
+  window.addEventListener('scroll', () => menuOpen && positionModelMenu(), true);
+  window.addEventListener('resize', () => menuOpen && positionModelMenu());
 }
 
 function activatePane(name) {
@@ -344,22 +694,52 @@ function applyTheme(theme) {
   // 流式输出中途重建 stream 会丢控制器，等这一轮结束再换。
   if (activeTurn) {
     pendingTheme = theme;
-    setStatus('本轮结束后切换主题');
+    notify('本轮结束后切换主题');
   } else {
     resetStreamForTheme(theme);
   }
 }
 
+/** 打开设置：整窗淡入，焦点落到当前页签上。 */
+function openSettings(pane = 'general') {
+  const view = $('settings-modal');
+  clearTimeout(settingsTimer);
+  view.classList.remove('is-entering', 'is-leaving');
+  view.hidden = false;
+  void view.offsetWidth; // 每次打开都重新播一遍入场
+  view.classList.add('is-entering');
+  view.dataset.theme = state.settings.theme;
+  activatePane(pane);
+  renderPresetGrid();
+  void loadModelCatalog();
+  document.querySelector('.settings-sidebar .nav-item.is-active')?.focus();
+}
+
+/** 关闭设置：淡出后再真正隐藏，焦点还给入口。 */
+function closeSettings() {
+  const view = $('settings-modal');
+  if (view.hidden) return;
+  closeModelMenu();
+  view.classList.remove('is-entering');
+  view.classList.add('is-leaving');
+  clearTimeout(settingsTimer);
+  settingsTimer = setTimeout(() => {
+    view.hidden = true;
+    view.classList.remove('is-leaving');
+    // 用户已经把焦点放到别处（比如输入框）就不抢
+    const active = document.activeElement;
+    if (!active || active === document.body || view.contains(active)) $('open-settings').focus();
+  }, 160);
+}
+
 function wireSettings() {
-  $('open-settings').addEventListener('click', () => {
-    $('settings-modal').hidden = false;
-    $('settings-modal').dataset.theme = state.settings.theme;
-    activatePane('general');
-    renderPresetGrid();
-    void renderModelSelect();
-  });
-  $('close-settings').addEventListener('click', () => {
-    $('settings-modal').hidden = true;
+  $('open-settings').addEventListener('click', () => openSettings());
+  $('close-settings').addEventListener('click', closeSettings);
+  document.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape' || $('settings-modal').hidden) return;
+    // 焦点不在触发器上时（点了菜单空白处），Esc 也要能关掉菜单
+    if (menuOpen) closeModelMenu();
+    else closeSettings();
   });
   for (const nav of document.querySelectorAll('.settings-sidebar .nav-item')) {
     nav.addEventListener('click', () => activatePane(nav.dataset.pane));
@@ -384,23 +764,15 @@ function wireSettings() {
       syncSettingsControls();
     });
   }
-  $('model-select').addEventListener('change', async () => {
-    const [provider, id] = $('model-select').value.split('/');
-    await api('/api/settings', { method: 'PUT', body: JSON.stringify({ model: { provider, id } }) });
-    state.settings.model = { provider, id };
-  });
+  wireModelMenu();
   $('check-connection').addEventListener('click', async () => {
     $('check-result').textContent = '检查中…';
-    try {
-      const { providers } = await api('/api/models');
-      $('check-result').textContent = `正常 · ${providers.reduce((sum, item) => sum + item.models.length, 0)} 个模型`;
-    } catch (error) {
-      $('check-result').textContent = `失败：${error.message}`;
-    }
+    await loadModelCatalog();
+    if (!modelCatalogError) $('check-result').textContent = `正常 · ${modelOptions().length} 个模型`;
   });
   $('workspace-change').addEventListener('click', async () => {
     if (!window.clawShell?.chooseDirectory) {
-      setStatus('当前环境不支持选择目录');
+      notify('当前环境不支持选择目录', { tone: 'warn' });
       return;
     }
     const picked = await window.clawShell.chooseDirectory();
@@ -410,16 +782,13 @@ function wireSettings() {
       state.workspace = picked;
       $('workspace-path').textContent = picked;
       // 已有会话和创建时的目录绑定，改工作区必须新开一个才真正生效。
-      $('settings-modal').hidden = true;
+      closeSettings();
       await newConversation();
-      setStatus('工作区已切换，并在新目录开了对话');
+      notify('工作区已切换，并在新目录开了对话');
     } catch (error) {
-      setStatus(`切换工作区失败：${error.message}`);
+      notify(`切换工作区失败：${error.message}`, { tone: 'fail' });
     }
   });
-  for (const button of document.querySelectorAll('[data-avatar-state]')) {
-    button.addEventListener('click', () => avatar?.setState(button.dataset.avatarState));
-  }
 }
 
 function syncSettingsControls() {
@@ -435,17 +804,246 @@ function syncSettingsControls() {
   $('workspace-path').textContent = state.workspace ?? '—';
   $('about-version').textContent = state.version ?? '—';
   $('about-runtime').textContent = state.mock ? 'mock runtime' : 'DeepSeek Harness';
-  $('account-status').textContent = state.mock
-    ? '模拟运行时'
-    : state.settings.model
-      ? `由 Harness 管理 · ${state.settings.model.provider}`
-      : '未配置';
+  // 账号凭据归 DSH 管：能读到模型目录就是已登录，读不到就是没配好。
+  $('account-status').textContent = state.mock ? '模拟运行时' : state.settings.model ? '已登录' : '未配置';
 }
 
 /* ---------------- 输入框 ---------------- */
 
 function syncSendState() {
-  $('send').disabled = $('input').value.trim() === '';
+  $('send').disabled = activeTurn ? stopping : $('input').value.trim() === '' && pendingAttachments.length === 0;
+}
+
+/** 运行中：发送键换成「停止」，输入框只读（保留焦点，轮次结束后可以直接接着打字）。 */
+function setRunning(running) {
+  activeTurn = running;
+  stopping = false;
+  if (running) setAttachMenu(false);
+  const input = $('input');
+  input.readOnly = running;
+  input.placeholder = running ? '正在回复…' : '说点什么…';
+  $('composer').dataset.running = String(running);
+  $('composer').dataset.stopping = 'false';
+  $('send').setAttribute('aria-label', running ? '停止' : '发送');
+  syncSendState();
+}
+
+/** 随内容长高；最高 5 行，再往上内部滚动。 */
+function autoGrow() {
+  const input = $('input');
+  const style = getComputedStyle(input);
+  const lineHeight = parseFloat(style.lineHeight) || 20.8;
+  const padding = (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0);
+  // +2px：避免第 5 行被行高取整裁掉半像素。
+  const max = Math.ceil(lineHeight * 5 + padding) + 2;
+  input.style.height = 'auto';
+  input.style.height = `${Math.min(input.scrollHeight, max)}px`;
+  input.style.overflowY = input.scrollHeight > max ? 'auto' : 'hidden';
+}
+
+/* ---------------- 附件 ---------------- */
+
+const FILE_ICON =
+  '<svg width="15" height="15" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" fill="none"/><path d="M14 3v5h5" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" fill="none"/></svg>';
+const X_ICON =
+  '<svg width="9" height="9" viewBox="0 0 10 10" aria-hidden="true"><path d="m2.4 2.4 5.2 5.2M7.6 2.4 2.4 7.6" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" fill="none"/></svg>';
+
+function formatBytes(bytes) {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+
+/** FileReader → data URL → 逗号后面的 base64（服务端只收裸 base64）。 */
+function readBase64(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = String(reader.result ?? '');
+      const comma = result.indexOf(',');
+      resolve(comma >= 0 ? result.slice(comma + 1) : result);
+    };
+    reader.onerror = () => reject(new Error(`读取 ${file.name} 失败`));
+    reader.readAsDataURL(file);
+  });
+}
+
+function addFiles(fileList) {
+  for (const file of fileList) {
+    if (file.size > MAX_ATTACH_BYTES) {
+      notify(`「${file.name}」超过 8MB，已跳过`, { tone: 'warn' });
+      continue;
+    }
+    const kind = IMAGE_TYPES.has(file.type) ? 'image' : 'file';
+    pendingAttachments.push({
+      id: `att-${++attachSeq}`,
+      kind,
+      name: file.name || (kind === 'image' ? '图片' : '附件'),
+      size: file.size,
+      file,
+      url: kind === 'image' ? URL.createObjectURL(file) : '',
+    });
+  }
+  renderAttachments();
+  syncSendState();
+  autoGrow();
+}
+
+function removeAttachment(id) {
+  const item = pendingAttachments.find((entry) => entry.id === id);
+  if (item?.url) URL.revokeObjectURL(item.url);
+  pendingAttachments = pendingAttachments.filter((entry) => entry.id !== id);
+  renderAttachments();
+  syncSendState();
+  autoGrow();
+}
+
+function clearAttachments() {
+  for (const item of pendingAttachments) if (item.url) URL.revokeObjectURL(item.url);
+  pendingAttachments = [];
+  renderAttachments();
+  syncSendState();
+  autoGrow();
+}
+
+function renderAttachments() {
+  const box = $('composer-atts');
+  box.textContent = '';
+  box.hidden = pendingAttachments.length === 0;
+  for (const item of pendingAttachments) {
+    const chip = document.createElement('div');
+    chip.className = item.kind === 'image' ? 'att att--image' : 'att';
+    if (item.kind === 'image') {
+      const img = document.createElement('img');
+      img.src = item.url;
+      img.alt = item.name;
+      chip.appendChild(img);
+    } else {
+      const icon = document.createElement('span');
+      icon.className = 'att-ico';
+      icon.innerHTML = FILE_ICON;
+      const name = document.createElement('span');
+      name.className = 'att-name';
+      name.textContent = item.name;
+      const size = document.createElement('span');
+      size.className = 'att-size';
+      size.textContent = formatBytes(item.size);
+      chip.append(icon, name, size);
+    }
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'att-x';
+    remove.setAttribute('aria-label', `移除 ${item.name}`);
+    remove.innerHTML = X_ICON;
+    remove.addEventListener('click', () => removeAttachment(item.id));
+    chip.appendChild(remove);
+    box.appendChild(chip);
+  }
+}
+
+async function attachmentsPayload() {
+  return Promise.all(
+    pendingAttachments.map(async (item) => ({
+      kind: item.kind,
+      name: item.name,
+      mediaType: item.file.type,
+      data: await readBase64(item.file),
+    })),
+  );
+}
+
+function setAttachMenu(open) {
+  attachMenuOpen = open;
+  $('attach-menu').hidden = !open;
+  $('attach-btn').setAttribute('aria-expanded', String(open));
+}
+
+function wireAttach() {
+  const button = $('attach-btn');
+  const menu = $('attach-menu');
+  button.addEventListener('click', () => {
+    if (activeTurn) return;
+    setAttachMenu(!attachMenuOpen);
+  });
+  for (const item of menu.querySelectorAll('[data-attach]')) {
+    item.addEventListener('click', () => {
+      setAttachMenu(false);
+      $(item.dataset.attach === 'image' ? 'image-input' : 'file-input').click();
+    });
+  }
+  $('image-input').addEventListener('change', (event) => {
+    addFiles(event.target.files);
+    event.target.value = '';
+  });
+  $('file-input').addEventListener('change', (event) => {
+    addFiles(event.target.files);
+    event.target.value = '';
+  });
+  document.addEventListener('pointerdown', (event) => {
+    if (!attachMenuOpen) return;
+    if (menu.contains(event.target) || button.contains(event.target)) return;
+    setAttachMenu(false);
+  });
+
+  // 拖进来、或者直接粘贴截图
+  const composer = $('composer');
+  composer.addEventListener('dragover', (event) => {
+    event.preventDefault();
+    composer.dataset.drag = 'true';
+  });
+  composer.addEventListener('dragleave', () => delete composer.dataset.drag);
+  composer.addEventListener('drop', (event) => {
+    event.preventDefault();
+    delete composer.dataset.drag;
+    if (event.dataTransfer?.files?.length) addFiles(event.dataTransfer.files);
+  });
+  $('input').addEventListener('paste', (event) => {
+    const files = [...(event.clipboardData?.files ?? [])];
+    if (files.length === 0) return;
+    event.preventDefault();
+    addFiles(files);
+  });
+}
+
+/* ---------------- 滚动：底部渐隐 + 回到底部 ---------------- */
+
+function updateScrollAffordance() {
+  const away = scrollerEl.scrollHeight - scrollerEl.scrollTop - scrollerEl.clientHeight > 140;
+  $('stream-wrap').classList.toggle('is-scrolled', away);
+  $('jump-bottom').hidden = !away;
+}
+
+/* ---------------- 右侧历史输入线 ---------------- */
+
+/** 20 字截断；换行压成空格，避免悬停气泡变成多行。 */
+function previewPrompt(text) {
+  const clean = String(text ?? '').replace(/\s+/g, ' ').trim();
+  if (clean === '') return '（附件）';
+  return clean.length > 20 ? `${clean.slice(0, 20)}…` : clean;
+}
+
+function rebuildPromptRail() {
+  const rail = $('prompt-rail');
+  const users = model.messages.filter((message) => message.kind === 'text' && message.role === 'user');
+  rail.textContent = '';
+  rail.hidden = users.length === 0;
+  for (const message of users.slice(-20)) {
+    const line = document.createElement('button');
+    line.type = 'button';
+    line.className = 'prompt-line';
+    line.setAttribute('aria-label', `跳到：${previewPrompt(message.text)}`);
+    const label = document.createElement('span');
+    label.className = 'prompt-label';
+    label.textContent = previewPrompt(message.text);
+    line.appendChild(label);
+    line.addEventListener('click', () => {
+      // 主题重建后 entryNodes 会清空，按 DOM 顺序兜底。
+      const nodes = streamEl.querySelectorAll('.cm-msg--user');
+      const index = users.indexOf(message);
+      nodes[index]?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    });
+    rail.appendChild(line);
+  }
 }
 
 /* ---------------- 启动 ---------------- */
@@ -458,40 +1056,64 @@ async function boot() {
   wireSettings();
   wireShell();
   ensureStream();
+  syncEmpty();
   await refreshConversations();
   const first = sortConversations(state.conversations)[0];
   if (first) await openConversation(first.id);
   if (!new URLSearchParams(location.search).has('noevents')) connectEvents();
 
   if (new URLSearchParams(location.search).has('settings')) {
-    $('settings-modal').hidden = false;
-    renderPresetGrid();
-    void renderModelSelect();
-    const pane = new URLSearchParams(location.search).get('pane');
-    activatePane(pane ?? 'general');
+    openSettings(new URLSearchParams(location.search).get('pane') ?? 'general');
   }
 
   $('new-chat').addEventListener('click', () => void newConversation());
   $('composer').addEventListener('submit', (event) => {
     event.preventDefault();
-    const text = $('input').value.trim();
-    if (!text) return;
-    $('input').value = '';
-    syncSendState();
-    void send(text).catch((error) => setStatus(`发送失败：${error.message}`));
-  });
-  $('input').addEventListener('input', syncSendState);
-  $('input').addEventListener('keydown', (event) => {
-    if (event.key === 'Enter' && !event.shiftKey) {
-      event.preventDefault();
-      $('composer').requestSubmit();
+    if (activeTurn) {
+      void stop();
+      return;
     }
+    const text = $('input').value.trim();
+    const hasAttachments = pendingAttachments.length > 0;
+    if (!text && !hasAttachments) return;
+    $('input').value = '';
+    autoGrow();
+    setRunning(true);
+    setAttachMenu(false);
+    void (async () => {
+      const attachments = hasAttachments ? await attachmentsPayload() : null;
+      await send(text, attachments);
+      clearAttachments();
+    })().catch((error) => {
+      setRunning(false);
+      notify(`发送失败：${error.message}`, { tone: 'fail' });
+    });
   });
+  $('input').addEventListener('input', () => {
+    autoGrow();
+    syncSendState();
+  });
+  $('input').addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter' || event.shiftKey) return;
+    // 输入法选字时的回车是「上屏」，不是发送。
+    if (event.isComposing || event.keyCode === 229) return;
+    event.preventDefault();
+    if (!activeTurn) $('composer').requestSubmit();
+  });
+  window.addEventListener('resize', autoGrow);
+  wireAttach();
+  scrollerEl.addEventListener('scroll', updateScrollAffordance, { passive: true });
+  window.addEventListener('resize', updateScrollAffordance);
+  $('jump-bottom').addEventListener('click', () => {
+    scrollerEl.scrollTo({ top: scrollerEl.scrollHeight, behavior: 'smooth' });
+  });
+  autoGrow();
+  updateScrollAffordance();
   syncSendState();
 }
 
 boot().catch((error) => {
   console.error(error);
-  setStatus(`启动失败：${error.message}`);
+  notify(`启动失败：${error.message}`, { tone: 'fail', duration: 0 });
   document.title = `启动失败：${error.message}`;
 });

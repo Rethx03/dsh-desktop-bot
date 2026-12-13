@@ -56,6 +56,10 @@ $env:CLAW_MOCK='1'; & $node app/server.mjs   # mock 链路，不调模型
 agent 的工作区默认是 `~/ClawWorkspace`，**不在源码仓库里**；设置 → 权限 → 工作区可以改，
 新对话生效（已有对话沿用创建时的目录）。
 
+输入框支持附图/附文件：图片走 DSH attachments 的 `saveImage`，文件走 `admitEncodedFile`，
+两者都会变成 DSH 用户消息的内容块（`{type:'image'|'file', attachment}`），不是 Claw 自造的协议。
+支持拖拽和粘贴截图；文本区最高 5 行，超出滚动。
+
 ```js
 import { ClawCore, ConversationStore, resolveLaunch } from './src/core/index.js';
 

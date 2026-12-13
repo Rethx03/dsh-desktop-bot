@@ -10,7 +10,7 @@
  * 用 CJS 写主进程：Electron 的 ESM main 对 'electron' 的解析不稳定（会被
  * node_modules/electron 的启动器包截胡），require('electron') 才是内置模块。
  */
-const { app, BrowserWindow, ipcMain, dialog } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell } = require('electron');
 const path = require('node:path');
 const { writeFile } = require('node:fs/promises');
 const { pathToFileURL } = require('node:url');
@@ -73,6 +73,12 @@ async function boot() {
     });
     return result.canceled ? null : result.filePaths[0];
   });
+  // 消息里的链接交给系统浏览器；只放行网页与邮件协议，其余一律拒绝。
+  ipcMain.handle('shell:open-external', async (_event, url) => {
+    if (typeof url !== 'string' || !/^(https?:|mailto:)/i.test(url)) return false;
+    await shell.openExternal(url);
+    return true;
+  });
 
   window.once('ready-to-show', () => window?.show());
   window.on('closed', () => { window = null; });
@@ -81,7 +87,13 @@ async function boot() {
   if (process.env.CLAW_CAPTURE_JS) {
     // 等页面完成启动（绑定事件、加载状态）再执行，否则点击会打在未绑定的按钮上。
     await new Promise((resolve) => setTimeout(resolve, Number(process.env.CLAW_CAPTURE_JS_DELAY ?? 1200)));
-    await window.webContents.executeJavaScript(process.env.CLAW_CAPTURE_JS);
+    try {
+      const result = await window.webContents.executeJavaScript(process.env.CLAW_CAPTURE_JS);
+      if (process.env.CLAW_CAPTURE_JS_DEBUG) console.log('[capture-js]', JSON.stringify(result));
+    } catch (error) {
+      console.error('[capture-js] failed:', error?.message ?? error);
+      throw error;
+    }
   }
 
   if (capturePath) {

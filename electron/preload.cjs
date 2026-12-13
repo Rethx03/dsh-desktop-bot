@@ -5,4 +5,5 @@ contextBridge.exposeInMainWorld('clawShell', {
   maximize: () => ipcRenderer.send('win:maximize'),
   close: () => ipcRenderer.send('win:close'),
   chooseDirectory: () => ipcRenderer.invoke('dialog:choose-directory'),
+  openExternal: (url) => ipcRenderer.invoke('shell:open-external', url),
 });
