@@ -216,6 +216,31 @@ body {
   object-fit: contain;
 }
 
+/* 用户气泡内：图片单独一行，文件（图标+名称+大小）和正文同行，与输入框排法一致 */
+.stream-inner .claw-user-line { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 6px; }
+.stream-inner .claw-att {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  height: 26px;
+  padding: 0 8px 0 7px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--elevated);
+}
+.claw-att-ico { flex: none; display: flex; color: var(--muted); }
+.claw-att-name {
+  max-width: 150px;
+  overflow: hidden;
+  color: var(--value);
+  font-size: 12.5px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.claw-att-size { flex: none; color: var(--faint); font-size: 11px; }
+.stream-inner .claw-user-text { flex: 1 1 200px; min-width: 0; white-space: pre-wrap; word-break: break-word; }
+
 .stream-empty { margin: auto; padding-bottom: 8vh; text-align: center; animation: pane-in 220ms ease both; }
 .stream-empty-title { margin: 0; color: var(--value); font-size: 15px; }
 .stream-empty-hint { margin: 6px 0 0; color: var(--faint); font-size: 12px; }

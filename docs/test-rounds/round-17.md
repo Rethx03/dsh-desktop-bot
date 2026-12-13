@@ -28,6 +28,13 @@ TextMessage.atts: Attachment[]   // { kind:'image'|'file', name, size?, src? }
 - 不再追加独立图片卡，也不再把「附件：xxx」写进正文；
 - 服务端返回的 `url` 让历史回放也能显示缩略图（不依赖内存 base64）。
 
+### 气泡内排版（修正：图片和文件不能挤同一行）
+
+claw-messages 默认把所有 `atts` 渲染成同一行。这里用 `createStream({ textRenderer })`
+接管 user 消息：图片单独一行缩略图；文件做成和输入框 `.ref` 一样的标签，
+与正文同一行（换行时自然折行）。实现见 `src/ui/text-renderer.js`
+（`partitionAttachments` 是纯函数，单测 2 条）。其余文本消息仍走默认 Markdown 渲染器。
+
 ## 3. 非图片文件是否真的到了 DSH
 
 **真机验证（HTTP 全链路，和 UI 同一条路径）**：
@@ -40,12 +47,14 @@ TextMessage.atts: Attachment[]   // { kind:'image'|'file', name, size?, src? }
 - 文件：`secret.txt`（28 B），模型读出了文件内容里的暗号（说明 DSH 侧 `admitEncodedFile` 存的文件被工具读到）；
 - 两个附件的回读 URL 都 200，字节与原始文件完全一致。
 
-截图：`docs/imgs/ui-attachment-bubble-v0.6.png` —— 用户气泡里同时出现鲸鱼缩略图和
-`secret.txt 28 B` 标签，下面是模型回答，还有一张 DSH 的「读取文件」工具卡（路径是 DSH attachments 目录）。
+截图：`docs/imgs/ui-attachment-bubble-v0.7.png` —— 用户气泡第一行是鲸鱼缩略图，
+第二行是 `secret.txt 28 B` 标签 + 正文；下面是模型回答和一张 DSH 的「读取文件」工具卡
+（路径是 DSH attachments 目录）。DOM 实测：图片行 top=79，文件+正文行 top=157，
+文件标签 left=489 与图片行左对齐，正文紧跟在标签右侧。
 
 ## 4. 测试
 
-- 全量 **125/125**；
+- 全量 **127/127**（新增 text-renderer 的附件分流 2 条）；
 - UI 单测改为断言气泡 `atts`：`[{kind:'image', src, size:'4.0 KB'}, {kind:'file', size:'5 B'}]`，正文不含文件名，且不再有独立 image 消息；
 - server 集成测试断言 `turn.started.attachments[].size` 与落盘字节一致。
 

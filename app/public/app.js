@@ -1,11 +1,15 @@
 import { createStream } from 'claw-messages';
 import 'claw-messages/styles.css';
+import { createMarkdownTextRenderer } from 'claw-messages/markdown';
 import { mountBlobMark, AVATAR_PRESETS } from 'blobmark/vanilla';
 import 'blobmark/style.css';
 import { ChatModel } from '../../src/ui/chat-model.js';
 import { retryPayload } from '../../src/ui/retry.js';
+import { createTextRenderer } from '../../src/ui/text-renderer.js';
 
 const $ = (id) => document.getElementById(id);
+/** 用户消息气泡里的附件排版（图片一行、文件跟正文同行）；其余文本仍走默认 Markdown。 */
+const textRenderer = createTextRenderer(createMarkdownTextRenderer());
 const streamEl = $('stream');
 const scrollerEl = $('scroller');
 const entryNodes = new Map();
@@ -89,6 +93,7 @@ function ensureStream(theme = state?.settings?.theme ?? 'dark') {
   stream = createStream(streamEl, {
     theme,
     markdown: true,
+    textRenderer,
     onAction(action) {
       if (action.type === 'ask.answer') {
         void api('/api/approvals', {
