@@ -203,3 +203,34 @@ test('关闭自发反馈后，新一轮不再带 after_turn', async (t) => {
   assert.equal(ended.afterTurn ?? null, null);
   assert.equal(events.filter((event) => event.afterTurn === true).length, 0);
 });
+
+test('工作台 API：问答卡交互', async (t) => {
+  const { base } = await startServer(t, { mode: 'choice', port: 8807 });
+  const { conversation } = await getJson(base, '/api/conversations', {
+    method: 'POST',
+    body: JSON.stringify({ title: 'choice-probe' }),
+  });
+  await getJson(base, '/api/turn', {
+    method: 'POST',
+    body: JSON.stringify({ conversationId: conversation.id, text: '问我一件事' }),
+  });
+
+  const askedEvents = await waitFor(base, conversation.id, (event) => event.kind === 'question.asked');
+  const asked = askedEvents.find((event) => event.kind === 'question.asked');
+  assert.ok(asked.askId);
+
+  const state = await getJson(base, '/api/state');
+  assert.deepEqual(state.pendingQuestions, [asked.askId]);
+
+  await getJson(base, '/api/questions', {
+    method: 'POST',
+    body: JSON.stringify({ askId: asked.askId, answers: [{ id: 'q1', selected: ['方案 B'] }] }),
+  });
+
+  const decidedEvents = await waitFor(base, conversation.id, (event) => event.kind === 'question.decided');
+  const decided = decidedEvents.find((event) => event.kind === 'question.decided');
+  assert.equal(decided.answered, true);
+
+  const finished = await waitFor(base, conversation.id, (event) => event.kind === 'turn.ended');
+  assert.equal(finished.find((event) => event.kind === 'turn.ended').text, '你选了 方案 B。');
+});

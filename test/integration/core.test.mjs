@@ -307,6 +307,25 @@ test('富消息：计划 / 产物 / 子代理 / 轮次总结', async (t) => {
   assert.ok(kinds.indexOf('turn.summary') < kinds.indexOf('turn.ended'));
 });
 
+test('问答：手动回答后轮次继续', async (t) => {
+  const { core } = await makeCore(t, { mode: 'choice' });
+  const events = collector(core);
+  const conversation = await core.createConversation({ cwd: process.cwd() });
+
+  const turn = core.send(conversation.id, '问我一个问题');
+  const asked = await waitForEvent(events, (event) => event.kind === 'question.asked');
+  assert.deepEqual(core.pendingQuestions(), [asked.askId]);
+  assert.equal(core.answerQuestion('ask-missing', [{ id: 'q1', selected: ['A'] }]), false);
+  assert.equal(core.answerQuestion(asked.askId, [{ id: 'q1', selected: ['方案 A'] }]), true);
+
+  const outcome = await turn.result;
+  assert.equal(outcome.ok, true);
+  assert.equal(outcome.text, '你选了 方案 A。');
+  const decided = events.find((event) => event.kind === 'question.decided');
+  assert.equal(decided.answered, true);
+  assert.deepEqual(core.pendingQuestions(), []);
+});
+
 async function waitForEvent(events, predicate, timeoutMs = 3_000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {

@@ -11,6 +11,7 @@
 import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
 import { createApprovalBridge } from './approval-bridge.js';
+import { createQuestionBridge } from './question-bridge.js';
 import { agentEntry, filePathOf, isFileTool, isSubagentTool, isTodoTool, parseTodoSteps } from './tool-events.js';
 
 export const name = 'claw-runtime';
@@ -94,6 +95,8 @@ class StdioServer {
     this.turnTools = new Map();
     this.turnAgents = new Map();
     this.todoSeen = false;
+    this.questions = null;
+    this.offQuestions = null;
   }
 
   log(message) {
@@ -125,11 +128,22 @@ class StdioServer {
         { global: true },
       );
     }
+    if (this.ctx.get('userQuestions')) {
+      this.questions = createQuestionBridge({
+        sendFrame: (frame) => this.write(frame),
+        timeoutMs: this.config.questionTimeoutMs ?? 300_000,
+      });
+      this.offQuestions = this.ctx.on(
+        'user-questions/request',
+        (request, next) => this.handleQuestion(request, next),
+        { global: true },
+      );
+    }
     this.write({
       type: 'ready',
       runtime: RUNTIME_NAME,
       protocol_version: PROTOCOL_VERSION,
-      capabilities: { session_resume: true, session_cancel: true, approval: Boolean(this.bridge), questions: false },
+      capabilities: { session_resume: true, session_cancel: true, approval: Boolean(this.bridge), questions: Boolean(this.questions) },
     });
     const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
     lines.on('line', (line) => {
@@ -180,6 +194,9 @@ class StdioServer {
         return;
       case 'approval_reply':
         this.bridge?.reply(command.approval_id, command.decision);
+        return;
+      case 'question_reply':
+        this.questions?.reply(command.ask_id, command.answers);
         return;
       case 'models':
         await this.handleModels();
@@ -362,6 +379,18 @@ class StdioServer {
     return decision;
   }
 
+  /** user-questions/request 瀑布的应答者：等宿主点选，拿不到答案就放行给下一个。 */
+  async handleQuestion(request, next) {
+    if (!this.questions || !this.activeRequestId) return next();
+    const answers = await this.questions.decide({
+      requestId: this.activeRequestId,
+      questions: request?.questions ?? [],
+      signal: request?.signal,
+    });
+    if (answers === null) return next();
+    return { answers };
+  }
+
   /** 模型目录：provider → model → reasoning options。 */
   async handleModels() {
     const llm = this.ctx.get('llm');
@@ -542,6 +571,8 @@ class StdioServer {
     this.closed = true;
     this.bridge?.rejectAll();
     this.offApproval?.();
+    this.questions?.rejectAll();
+    this.offQuestions?.();
     try {
       this.ctx.get('appExit')?.(0);
     } catch {

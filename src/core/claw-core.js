@@ -35,6 +35,7 @@ export class ClawCore {
   #clientFactory;
   #client = null;
   #onApproval;
+  #onQuestion;
   #approvalTimeoutMs;
   #turnTimeoutMs;
   #selfFeedback;
@@ -43,12 +44,14 @@ export class ClawCore {
   #listeners = new Map();
   #persistChain = Promise.resolve();
   #pendingApprovals = new Map();
+  #pendingQuestions = new Map();
   #closed = false;
 
   constructor({
     store,
     clientFactory,
     onApproval = null,
+    onQuestion = null,
     approvalTimeoutMs = 300_000,
     turnTimeoutMs = 600_000,
     selfFeedback = null,
@@ -58,6 +61,7 @@ export class ClawCore {
     this.#store = store;
     this.#clientFactory = clientFactory;
     this.#onApproval = onApproval;
+    this.#onQuestion = onQuestion;
     this.#approvalTimeoutMs = approvalTimeoutMs;
     this.#turnTimeoutMs = turnTimeoutMs;
     this.#selfFeedback = {
@@ -77,7 +81,8 @@ export class ClawCore {
     let factory = makeClient;
     if (!factory) {
       const { RuntimeClient } = await import('./client.js');
-      factory = (handlers) => new RuntimeClient({ ...launch, onApproval: handlers.onApproval });
+      factory = (handlers) =>
+        new RuntimeClient({ ...launch, onApproval: handlers.onApproval, onQuestion: handlers.onQuestion });
     }
     const core = new ClawCore({ store, clientFactory: factory, ...options });
     return core;
@@ -88,7 +93,10 @@ export class ClawCore {
   async start() {
     if (this.#closed) throw coreError(CORE_ERRORS.CLOSED, 'core is closed');
     if (this.#client?.isAlive) return this.#client;
-    const client = this.#clientFactory({ onApproval: (frame) => this.#handleApproval(frame) });
+    const client = this.#clientFactory({
+      onApproval: (frame) => this.#handleApproval(frame),
+      onQuestion: (frame) => this.#handleQuestion(frame),
+    });
     client.onEvent((event) => this.#onClientEvent(event));
     this.#client = client;
     const ready = await client.start();
@@ -109,6 +117,8 @@ export class ClawCore {
     this.#closed = true;
     for (const entry of this.#pendingApprovals.values()) entry.settle('deny');
     this.#pendingApprovals.clear();
+    for (const entry of this.#pendingQuestions.values()) entry.settle(null);
+    this.#pendingQuestions.clear();
     const pending = this.#queue.splice(0);
     for (const job of pending) {
       job.reject(coreError(CORE_ERRORS.CLOSED, 'core closed before the turn started'));
@@ -348,6 +358,60 @@ export class ClawCore {
     if (!['allow', 'allow_session', 'deny'].includes(decision)) return false;
     entry.settle(decision, 'user');
     return true;
+  }
+
+  /** 当前等待用户回答的问题 id 列表。 */
+  pendingQuestions() {
+    return [...this.#pendingQuestions.keys()];
+  }
+
+  /** UI 提交答案：answers = [{id, selected:[...], custom?}]；返回是否命中。 */
+  answerQuestion(askId, answers) {
+    const entry = this.#pendingQuestions.get(askId);
+    if (!entry) return false;
+    if (!Array.isArray(answers) || answers.length === 0) return false;
+    entry.settle(answers);
+    return true;
+  }
+
+  async #handleQuestion(frame) {
+    const active = this.#active;
+    let answers = null;
+    if (this.#onQuestion) {
+      try {
+        answers = await this.#onQuestion(frame);
+      } catch {
+        answers = null;
+      }
+    } else {
+      answers = await this.#waitForQuestionAnswer(frame.ask_id);
+    }
+    const decided = {
+      kind: 'question.decided',
+      conversationId: active?.conversationId,
+      askId: frame.ask_id,
+      answered: Array.isArray(answers) && answers.length > 0,
+      answers: Array.isArray(answers) ? answers : null,
+    };
+    if (active?.conversationId) await this.#persist(active.conversationId, decided);
+    this.#emit(decided);
+    return Array.isArray(answers) && answers.length > 0 ? answers : null;
+  }
+
+  #waitForQuestionAnswer(askId) {
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        this.#pendingQuestions.delete(askId);
+        resolve(null);
+      }, this.#approvalTimeoutMs);
+      this.#pendingQuestions.set(askId, {
+        settle: (answers) => {
+          clearTimeout(timer);
+          this.#pendingQuestions.delete(askId);
+          resolve(answers);
+        },
+      });
+    });
   }
 
   /* ---------------- 调度 ---------------- */

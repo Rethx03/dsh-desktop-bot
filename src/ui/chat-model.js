@@ -188,6 +188,21 @@ export class ChatModel {
         return [{ op: 'append', message }];
       }
 
+      case 'question.asked': {
+        const actions = this.#closeOpen();
+        const [first] = event.questions ?? [];
+        const message = {
+          id: event.askId,
+          kind: 'choice',
+          q: first?.text ?? '需要你确认',
+          options: first?.options ?? [],
+          questionId: first?.id ?? null,
+        };
+        this.#messages.push(message);
+        actions.push({ op: 'append', message });
+        return actions;
+      }
+
       case 'turn.summary': {
         const message = {
           id: nextId('summary'),

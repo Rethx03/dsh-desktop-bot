@@ -16,6 +16,7 @@ let busy = false;
 let activeRequest = null;
 let activeSessionId = null;
 let approvalResolver = null;
+let questionResolver = null;
 const cancelled = new Set();
 
 function sendResult(requestId, sessionId, status, extra = {}) {
@@ -145,6 +146,26 @@ async function runTurn(command) {
       return;
     }
 
+    if (mode === 'choice') {
+      const askId = `ask-${requestId}`;
+      write({
+        v: 1,
+        type: 'question',
+        request_id: requestId,
+        ask_id: askId,
+        questions: [
+          { id: 'q1', question: '选哪个方案？', options: [{ label: '方案 A' }, { label: '方案 B' }] },
+        ],
+      });
+      const answers = await new Promise((resolve) => {
+        questionResolver = resolve;
+      });
+      const picked = answers?.[0]?.selected?.[0] ?? '未选择';
+      write({ v: 1, type: 'text', request_id: requestId, content: `你选了 ${picked}。` });
+      sendResult(requestId, sessionId, 'completed', { output: `你选了 ${picked}。`, stop_reason: 'completed' });
+      return;
+    }
+
     const callId = `call-${requestId}`;
     write({
       v: 1,
@@ -263,6 +284,10 @@ rl.on('line', (line) => {
     case 'approval_reply':
       approvalResolver?.(command.decision);
       approvalResolver = null;
+      return;
+    case 'question_reply':
+      questionResolver?.(command.answers ?? null);
+      questionResolver = null;
       return;
     case 'models':
       write({

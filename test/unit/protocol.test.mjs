@@ -7,6 +7,7 @@ import {
   buildCancel,
   buildExecute,
   buildModels,
+  buildQuestionReply,
   parseLine,
   translate,
 } from '../../src/protocol/index.js';
@@ -112,6 +113,28 @@ test('plan / progress / artifact / agents 帧翻译', () => {
   assert.equal(parseLine('{"v":1,"type":"plan","request_id":"r","steps":[]}').ok, true);
   assert.equal(parseLine('{"v":1,"type":"plan","request_id":"r"}').ok, false);
   assert.equal(parseLine('{"v":1,"type":"artifact","request_id":"r"}').ok, false);
+});
+
+test('question 帧与 question_reply 命令', () => {
+  const event = translate({
+    type: 'question',
+    request_id: 'r',
+    ask_id: 'ask-1',
+    questions: [{ id: 'q1', question: '选哪个？', options: [{ label: 'A' }, { label: 'B' }] }],
+  });
+  assert.equal(event.kind, 'question.asked');
+  assert.equal(event.askId, 'ask-1');
+  assert.deepEqual(event.questions[0].options, ['A', 'B']);
+
+  assert.deepEqual(buildQuestionReply('ask-1', [{ id: 'q1', selected: ['A'] }]), {
+    v: 1,
+    type: 'question_reply',
+    ask_id: 'ask-1',
+    answers: [{ id: 'q1', selected: ['A'] }],
+  });
+  assert.equal(buildQuestionReply('ask-1', null).answers, null);
+  assert.equal(parseLine('{"v":1,"type":"question","request_id":"r","ask_id":"a","questions":[]}').ok, true);
+  assert.equal(parseLine('{"v":1,"type":"question","request_id":"r","questions":[]}').ok, false);
 });
 
 test('错误码是稳定契约', () => {

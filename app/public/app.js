@@ -47,6 +47,16 @@ function ensureStream(theme = state?.settings?.theme ?? 'light') {
         }).catch((error) => setStatus(`审批失败：${error.message}`));
         return;
       }
+      if (action.type === 'choice.pick') {
+        void api('/api/questions', {
+          method: 'POST',
+          body: JSON.stringify({
+            askId: action.item.id,
+            answers: [{ id: action.item.questionId, selected: [action.value] }],
+          }),
+        }).catch((error) => setStatus(`提交选择失败：${error.message}`));
+        return;
+      }
       if (action.type === 'action' && action.label === '新开会话') {
         void newConversation();
       }

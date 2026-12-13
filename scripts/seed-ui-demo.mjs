@@ -17,6 +17,17 @@ const mock = process.argv.includes('--mock') || process.env.CLAW_MOCK === '1';
 const server = await startServer({ port: 0, mock, dataDir, log: false });
 const core = server.core;
 
+// 演示用：遇到问答卡自动选第一个选项，避免 seed 卡住。
+core.onEvent('*', (event) => {
+  if (event.kind !== 'question.asked') return;
+  const question = event.questions?.[0];
+  const picked = question?.options?.[0];
+  if (!picked) return;
+  setTimeout(() => {
+    core.answerQuestion(event.askId, [{ id: question.id, selected: [picked] }]);
+  }, 400);
+});
+
 const conversation = await core.createConversation({ title: '整理今天的日程', cwd: repoRoot });
 const turn = core.send(conversation.id, '帮我把今天的安排整理成三条，每条不超过 12 个字。');
 const outcome = await turn.result;

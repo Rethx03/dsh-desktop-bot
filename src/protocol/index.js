@@ -37,6 +37,7 @@ export const FRAME_TYPES = Object.freeze([
   'progress',
   'artifact',
   'agents',
+  'question',
   'usage',
   'approval',
   'models',
@@ -45,9 +46,9 @@ export const FRAME_TYPES = Object.freeze([
 ]);
 
 /** host → runtime 的全部命令类型。 */
-export const COMMAND_TYPES = Object.freeze(['execute', 'cancel', 'approval_reply', 'models', 'shutdown']);
+export const COMMAND_TYPES = Object.freeze(['execute', 'cancel', 'approval_reply', 'question_reply', 'models', 'shutdown']);
 
-const REQUEST_SCOPED = new Set(['session', 'text', 'thinking', 'tool_call', 'tool_result', 'plan', 'progress', 'artifact', 'agents', 'usage', 'approval', 'result']);
+const REQUEST_SCOPED = new Set(['session', 'text', 'thinking', 'tool_call', 'tool_result', 'plan', 'progress', 'artifact', 'agents', 'question', 'usage', 'approval', 'result']);
 
 function isObject(value) {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -94,6 +95,10 @@ export function buildApprovalReply(approvalId, decision) {
     throw new Error(`unknown approval decision: ${decision}`);
   }
   return { v: PROTOCOL_VERSION, type: 'approval_reply', approval_id: approvalId, decision };
+}
+
+export function buildQuestionReply(askId, answers) {
+  return { v: PROTOCOL_VERSION, type: 'question_reply', ask_id: askId, answers: answers ?? null };
 }
 
 export function buildShutdown() {
@@ -158,6 +163,8 @@ function validateFrame(frame) {
       return isNonEmptyString(frame.path) ? null : 'artifact requires path';
     case 'agents':
       return Array.isArray(frame.agents) ? null : 'agents requires agents[]';
+    case 'question':
+      return isNonEmptyString(frame.ask_id) && Array.isArray(frame.questions) ? null : 'question requires ask_id and questions[]';
     case 'approval':
       return isNonEmptyString(frame.approval_id) ? null : 'approval requires approval_id';
     case 'models':
@@ -217,6 +224,20 @@ export function translate(frame) {
       };
     case 'agents':
       return { ...base, kind: 'agents.updated', agents: frame.agents };
+    case 'question':
+      return {
+        ...base,
+        kind: 'question.asked',
+        askId: frame.ask_id,
+        questions: frame.questions.map((question) => ({
+          id: question.id,
+          text: question.question ?? question.text ?? '',
+          detail: question.detail ?? '',
+          header: question.header ?? '',
+          options: (question.options ?? []).map((option) => (typeof option === 'string' ? option : option.label)),
+          multiSelect: question.multi_select === true || question.multiSelect === true,
+        })),
+      };
     case 'usage':
       return {
         ...base,

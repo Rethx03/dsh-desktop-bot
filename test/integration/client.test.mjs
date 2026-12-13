@@ -14,6 +14,7 @@ function makeClient(mode, options = {}) {
     env: { MOCK_MODE: mode },
     handshakeTimeoutMs: options.handshakeTimeoutMs ?? 5_000,
     onApproval: options.onApproval ?? null,
+    onQuestion: options.onQuestion ?? null,
   });
 }
 
@@ -189,4 +190,25 @@ test('listModels 拉取模型目录', async (t) => {
   assert.equal(providers[0].provider, 'mock');
   assert.equal(providers[0].models[0].id, 'mock-1');
   assert.equal(providers[0].models[0].reasoning_options[0].id, 'low');
+});
+
+test('question：回调返回答案批次', async (t) => {
+  let asked = null;
+  const client = makeClient('choice', {
+    onQuestion: async (frame) => {
+      asked = frame;
+      return [{ id: 'q1', selected: ['方案 B'] }];
+    },
+  });
+  t.after(() => client.close());
+  await client.start();
+  const tracker = track(client);
+
+  const turn = client.execute({ sessionId: 's-q', prompt: '问我', cwd: process.cwd() });
+  const result = await turn.result;
+
+  assert.equal(result.ok, true);
+  assert.equal(asked.ask_id.length > 0, true);
+  assert.equal(result.text, '你选了 方案 B。');
+  assert.ok(tracker.events.some((event) => event.kind === 'question.asked'));
 });

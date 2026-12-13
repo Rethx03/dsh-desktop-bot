@@ -18,6 +18,7 @@ import {
   buildCancel,
   buildExecute,
   buildModels,
+  buildQuestionReply,
   buildShutdown,
   parseLine,
   translate,
@@ -59,6 +60,7 @@ export class RuntimeClient {
     env = {},
     handshakeTimeoutMs = 20_000,
     onApproval = null,
+    onQuestion = null,
     onStderr = null,
   }) {
     if (!command) throw new Error('RuntimeClient requires a command');
@@ -68,6 +70,7 @@ export class RuntimeClient {
     this.env = env;
     this.handshakeTimeoutMs = handshakeTimeoutMs;
     this.onApproval = onApproval;
+    this.onQuestion = onQuestion;
     this.onStderr = onStderr;
   }
 
@@ -175,6 +178,10 @@ export class RuntimeClient {
       void this.#handleApproval(frame);
       return;
     }
+    if (frame.type === 'question') {
+      void this.#handleQuestion(frame);
+      return;
+    }
     if (frame.type === 'models') {
       const waiter = this.#modelsWaiter;
       this.#modelsWaiter = null;
@@ -207,6 +214,21 @@ export class RuntimeClient {
     }
     if (this.#closed) return;
     this.send(buildApprovalReply(frame.approval_id, decision));
+  }
+
+  async #handleQuestion(frame) {
+    this.#emit(translate(frame));
+    let answers = null;
+    if (this.onQuestion) {
+      try {
+        const answered = await this.onQuestion(frame);
+        if (Array.isArray(answered) && answered.length > 0) answers = answered;
+      } catch {
+        answers = null;
+      }
+    }
+    if (this.#closed) return;
+    this.send(buildQuestionReply(frame.ask_id, answers));
   }
 
   /** 原样发送一条命令（返回是否写入成功）。 */

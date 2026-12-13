@@ -126,6 +126,7 @@ export async function startServer(options = {}) {
       conversations: core.listConversations(),
       settings,
       pendingApprovals: core.pendingApprovals(),
+      pendingQuestions: core.pendingQuestions(),
       selfFeedback: core.getSelfFeedback(),
       mock: mockMode,
       workspace: repoRoot,
@@ -182,6 +183,11 @@ export async function startServer(options = {}) {
       if (pathname === '/api/approvals' && req.method === 'POST') {
         const body = await readBody(req);
         const ok = core.answerApproval(body.approvalId, body.decision);
+        return json(res, ok ? 200 : 404, { ok });
+      }
+      if (pathname === '/api/questions' && req.method === 'POST') {
+        const body = await readBody(req);
+        const ok = core.answerQuestion(body.askId, body.answers);
         return json(res, ok ? 200 : 404, { ok });
       }
       if (pathname === '/api/settings' && req.method === 'PUT') {
