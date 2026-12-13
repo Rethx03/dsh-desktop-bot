@@ -207,8 +207,14 @@ body {
 .stream-inner > .cm-msg--user { max-width: 76%; }
 /* 新一轮从用户消息开始：给它多留一口气 */
 .stream-inner > .cm-msg--user:not(:first-child) { margin-top: 10px; }
-/* 图片消息限高：一张 1536² 的图会吃掉整屏，预览到能看清即可 */
-.stream-inner .cm-msg-image img { max-height: 420px; width: auto; object-fit: contain; }
+/* 图片消息固定高度上限：等比缩放到 200px 高，宽度按比例（不放大原图） */
+.stream-inner .cm-msg-image img {
+  max-height: 200px;
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  object-fit: contain;
+}
 
 .stream-empty { margin: auto; padding-bottom: 8vh; text-align: center; animation: pane-in 220ms ease both; }
 .stream-empty-title { margin: 0; color: var(--value); font-size: 15px; }
