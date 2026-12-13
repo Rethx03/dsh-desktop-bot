@@ -1,0 +1,17 @@
+{
+  "name": "claw-desktop-bot",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Claw core + claw-runtime: a desktop bot driving the DeepSeek Harness over a JSONL stdio protocol.",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test \"test/unit/*.test.mjs\" \"test/integration/*.test.mjs\"",
+    "test:unit": "node --test \"test/unit/*.test.mjs\"",
+    "test:integration": "node --test \"test/integration/*.test.mjs\"",
+    "e2e": "node scripts/e2e-real-runtime.mjs",
+    "profile:install": "node scripts/install-profile.mjs"
+  }
+}

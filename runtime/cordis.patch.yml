@@ -1,0 +1,19 @@
+# Claw stdio runtime layer.
+#
+# Mounts over @deepseek-ai/dsh-base: the base bundle owns tools, sandbox,
+# credentials, sessions and the agent loop; this bundle only serves the
+# Claw JSONL protocol on stdio (docs/PROTOCOL.md).
+#
+# 注意：不要在全局改 approval policy —— dsh-permission-presets 要求
+# 「沙箱默认值 + 审批默认值」能对上某个 preset，否则该行激活失败。
+# 每轮的审批姿态由 execute.approval_policy 在会话上覆盖。
+
+- id: hmr
+  name: '@deepseek-ai/dsh-hmr'
+  disabled: true
+
+- insert:
+    - id: claw-runtime
+      name: '@claw/dsh-runtime'
+      config:
+        approvalPolicy: never

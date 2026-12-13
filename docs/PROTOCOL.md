@@ -1,0 +1,64 @@
+# Claw × DSH 线协议 v1
+
+Claw 核心与 `claw-runtime`（跑在 DSH profile 里的插件）之间唯一的数据通路：**stdin/stdout 上的 JSON Lines，一行一个 JSON 对象**。
+
+- 所有字段名、枚举值以本文件为准；实现分散在 `src/protocol/`（Claw 侧）与 `runtime/index.js`（DSH 侧）。
+- 未知字段必须忽略；未知 `type` 必须回 `protocol_error` 而不是崩溃。
+- 一次进程生命周期内，`ready` 恰好一帧、且必须是第一帧。
+
+## 1. 帧（runtime → host）
+
+| type | 字段 | 说明 |
+|---|---|---|
+| `ready` | `v, runtime, protocol_version, capabilities{session_resume,session_cancel,approval}` | 握手完成，可以接命令 |
+| `session` | `request_id, session_id, resumed` | 会话已建立/恢复；**必须先于该请求的任何内容帧** |
+| `text` | `request_id, content` | 助手文本增量 |
+| `thinking` | `request_id, content` | 推理增量 |
+| `tool_call` | `request_id, call_id, name, arguments` | arguments 是 JSON **字符串**（与 DSH 一致） |
+| `tool_result` | `request_id, call_id, name, output, is_error` | 工具结束 |
+| `usage` | `request_id, provider?, model?, input_tokens, output_tokens, cache_read_tokens?, cache_write_tokens?` | 用量 |
+| `approval` | `request_id, approval_id, call_id, tool, summary, options[]` | 需要用户决定；runtime 阻塞等待 `approval_reply` |
+| `result` | `request_id, status, session_id, output?, stop_reason?, resume_rejected?, error?{code,message}` | **每个 execute 恰好一帧，且是该请求的最后一帧** |
+| `protocol_error` | `request_id?, code, message` | 协议层错误，不致命 |
+
+`status ∈ completed | cancelled | failed`
+
+## 2. 命令（host → runtime）
+
+| type | 字段 | 说明 |
+|---|---|---|
+| `execute` | `v, type, request_id, session_id, cwd, prompt, model?{provider,id}, reasoning_effort?, approval_policy?` | `session_id` 由 **Claw 生成**；runtime 依存在与否决定 create / resume |
+| `cancel` | `v, type, request_id` | 只中止模型推进，不回滚已执行工具 |
+| `approval_reply` | `v, type, approval_id, decision` | `allow ∈ allow / allow_session / deny` |
+| `shutdown` | `v, type` | 优雅退出 |
+
+## 3. 时序规则（核心侧必须实现的）
+
+1. `ready` 之前不接受 `execute`；提前发送视为客户端错误。
+2. `session` 帧之前收到内容帧 → 视为协议错误，整轮失败。
+3. `request_id` 不匹配的帧丢弃。
+4. `cancel` 可能早于 `session` 到达（进程还在建会话）：**必须记住并在会话建立后补发**。
+5. 进程退出但没有 `result` → `MISSING_RESULT` 失败。
+6. `resume` 被拒（`result.resume_rejected === true`）→ **不得静默新建会话**，整轮失败。
+7. 同一时刻只允许一个进行中的 `execute`；第二个返回 `protocol_error{BUSY}`。
+8. 审批超时由 **host** 判定（默认 5 分钟），超时发 `deny`。
+
+## 4. 翻译表（Claw 事件词表）
+
+| 帧 | Claw 事件 |
+|---|---|
+| `session` | `session.bound` |
+| `text` | `assistant.delta` |
+| `thinking` | `reasoning.delta` |
+| `tool_call` | `tool.started` |
+| `tool_result` | `tool.finished` |
+| `usage` | `usage.reported` |
+| `approval` | `approval.requested` |
+| `result` | `turn.ended` |
+| `protocol_error` | `run.failed` |
+
+UI 只订阅右列；换内核时右列不变。
+
+## 5. 错误码
+
+`CLAW_` 前缀：`SPAWN_FAILED`、`HANDSHAKE_TIMEOUT`、`TURN_TIMEOUT`、`MISSING_RESULT`、`RESUME_REJECTED`、`BUSY`、`INVALID_FRAME`、`RUNTIME_EXIT`。

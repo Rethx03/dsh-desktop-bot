@@ -1,0 +1,174 @@
+/**
+ * 确定性的 mock runtime：按 docs/PROTOCOL.md 表演各种情形，
+ * 让 Claw 核心的测试不依赖模型、不碰系统文件。
+ *
+ * 通过 MOCK_MODE 选择行为：
+ *   normal | resume_rejected | crash | slow | approval | silent | bad_frame | no_ready
+ */
+import { createInterface } from 'node:readline';
+
+const mode = process.env.MOCK_MODE ?? 'normal';
+const write = (frame) => process.stdout.write(`${JSON.stringify(frame)}\n`);
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+let busy = false;
+let activeRequest = null;
+let activeSessionId = null;
+let approvalResolver = null;
+const cancelled = new Set();
+
+function sendResult(requestId, sessionId, status, extra = {}) {
+  write({ v: 1, type: 'result', request_id: requestId, status, session_id: sessionId, ...extra });
+}
+
+async function runTurn(command) {
+  const { request_id: requestId, session_id: sessionId } = command;
+  busy = true;
+  activeRequest = requestId;
+  activeSessionId = sessionId;
+  const aborted = () => cancelled.has(requestId);
+
+  try {
+    const resumed = String(sessionId).includes('resume');
+    write({ v: 1, type: 'session', request_id: requestId, session_id: sessionId, resumed });
+    if (mode === 'bad_frame') write({ v: 1, type: 'text', request_id: requestId });
+
+    write({ v: 1, type: 'thinking', request_id: requestId, content: 'thinking' });
+
+    if (mode === 'slow' || mode === 'silent') {
+      await sleep(10_000);
+      return;
+    }
+    if (aborted()) return;
+
+    write({ v: 1, type: 'text', request_id: requestId, content: 'hello, ' });
+    write({ v: 1, type: 'text', request_id: requestId, content: 'I am Claw.' });
+
+    if (mode === 'crash') {
+      process.exit(3);
+      return;
+    }
+
+    if (mode === 'resume_rejected') {
+      sendResult(requestId, sessionId, 'failed', {
+        resume_rejected: true,
+        error: { code: 'CLAW_RESUME_REJECTED', message: 'session is gone' },
+      });
+      return;
+    }
+
+    const callId = `call-${requestId}`;
+    write({
+      v: 1,
+      type: 'tool_call',
+      request_id: requestId,
+      call_id: callId,
+      name: 'write',
+      arguments: '{"file_path":"mock.txt"}',
+    });
+
+    if (mode === 'approval') {
+      write({
+        v: 1,
+        type: 'approval',
+        request_id: requestId,
+        approval_id: `ap-${requestId}`,
+        call_id: callId,
+        tool: 'write',
+        summary: 'write mock.txt',
+        options: ['allow', 'allow_session', 'deny'],
+      });
+      const decision = await new Promise((resolve) => {
+        approvalResolver = resolve;
+      });
+      if (decision === 'deny') {
+        write({
+          v: 1,
+          type: 'tool_result',
+          request_id: requestId,
+          call_id: callId,
+          name: 'write',
+          output: 'denied',
+          is_error: true,
+        });
+        sendResult(requestId, sessionId, 'completed', { output: 'denied', stop_reason: 'completed' });
+        return;
+      }
+    }
+
+    if (aborted()) return;
+    write({
+      v: 1,
+      type: 'tool_result',
+      request_id: requestId,
+      call_id: callId,
+      name: 'write',
+      output: 'written',
+      is_error: false,
+    });
+    write({
+      v: 1,
+      type: 'usage',
+      request_id: requestId,
+      provider: 'mock',
+      model: 'mock-1',
+      input_tokens: 12,
+      output_tokens: 7,
+      cache_read_tokens: 0,
+    });
+    sendResult(requestId, sessionId, 'completed', { output: 'hello, I am Claw.', stop_reason: 'completed' });
+  } finally {
+    busy = false;
+    activeRequest = null;
+  }
+}
+
+const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+if (mode !== 'no_ready') {
+  write({
+    v: 1,
+    type: 'ready',
+    runtime: 'mock',
+    protocol_version: 1,
+    capabilities: { session_resume: true, session_cancel: true, approval: true },
+  });
+}
+
+rl.on('line', (line) => {
+  if (!line.trim()) return;
+  let command;
+  try {
+    command = JSON.parse(line);
+  } catch {
+    write({ v: 1, type: 'protocol_error', code: 'CLAW_INVALID_COMMAND', message: 'bad json' });
+    return;
+  }
+  switch (command.type) {
+    case 'execute':
+      if (busy) {
+        write({ v: 1, type: 'protocol_error', request_id: command.request_id, code: 'CLAW_BUSY', message: 'busy' });
+        return;
+      }
+      void runTurn(command);
+      return;
+    case 'cancel':
+      if (activeRequest === command.request_id) {
+        cancelled.add(command.request_id);
+        sendResult(command.request_id, activeSessionId, 'cancelled', { stop_reason: 'aborted' });
+        busy = false;
+        activeRequest = null;
+      }
+      return;
+    case 'approval_reply':
+      approvalResolver?.(command.decision);
+      approvalResolver = null;
+      return;
+    case 'shutdown':
+      process.exit(0);
+      return;
+    default:
+      write({ v: 1, type: 'protocol_error', code: 'CLAW_INVALID_COMMAND', message: `unknown ${command.type}` });
+  }
+});
+
+rl.on('close', () => process.exit(0));

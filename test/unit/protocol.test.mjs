@@ -1,0 +1,73 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  APPROVAL_DECISIONS,
+  ERROR_CODES,
+  buildApprovalReply,
+  buildCancel,
+  buildExecute,
+  parseLine,
+  translate,
+} from '../../src/protocol/index.js';
+
+test('parseLine 接受合法 ready 帧', () => {
+  const result = parseLine('{"v":1,"type":"ready","runtime":"claw","protocol_version":1}');
+  assert.equal(result.ok, true);
+  assert.equal(result.frame.type, 'ready');
+});
+
+test('parseLine 拒绝非 JSON、错误版本、未知类型', () => {
+  assert.equal(parseLine('not json').ok, false);
+  assert.equal(parseLine('{"v":2,"type":"ready"}').ok, false);
+  assert.equal(parseLine('{"v":1,"type":"nope"}').ok, false);
+  assert.equal(parseLine('').ok, false);
+});
+
+test('parseLine 校验各帧的必填字段', () => {
+  assert.equal(parseLine('{"v":1,"type":"session","session_id":"s"}').ok, false, '缺 request_id');
+  assert.equal(parseLine('{"v":1,"type":"session","request_id":"r"}').ok, false, '缺 session_id');
+  assert.equal(parseLine('{"v":1,"type":"tool_call","request_id":"r","call_id":"c","name":"n"}').ok, true);
+  assert.equal(parseLine('{"v":1,"type":"result","request_id":"r","status":"weird"}').ok, false, '非法 status');
+  assert.equal(parseLine('{"v":1,"type":"protocol_error","code":"X"}').ok, true);
+});
+
+test('translate 覆盖所有帧类型', () => {
+  assert.equal(translate({ type: 'session', request_id: 'r', session_id: 's', resumed: true }).kind, 'session.bound');
+  assert.equal(translate({ type: 'text', request_id: 'r', content: 'a' }).kind, 'assistant.delta');
+  assert.equal(translate({ type: 'thinking', request_id: 'r', content: 'a' }).kind, 'reasoning.delta');
+  assert.equal(translate({ type: 'tool_call', request_id: 'r', call_id: 'c', name: 'write' }).kind, 'tool.started');
+  assert.equal(translate({ type: 'tool_result', request_id: 'r', call_id: 'c' }).kind, 'tool.finished');
+  assert.equal(translate({ type: 'usage', request_id: 'r', input_tokens: 1, output_tokens: 2 }).kind, 'usage.reported');
+  assert.equal(translate({ type: 'approval', request_id: 'r', approval_id: 'a' }).kind, 'approval.requested');
+  assert.equal(translate({ type: 'result', request_id: 'r', status: 'completed' }).kind, 'turn.ended');
+  assert.equal(translate({ type: 'protocol_error', code: 'X' }).kind, 'run.failed');
+  assert.equal(translate({ type: 'unknown' }), null);
+});
+
+test('translate 保留 requestId 与来源帧', () => {
+  const event = translate({ type: 'text', request_id: 'req-1', content: 'hi' });
+  assert.equal(event.requestId, 'req-1');
+  assert.equal(event.from, 'text');
+});
+
+test('buildExecute 只带显式提供的可选字段', () => {
+  const command = buildExecute({ requestId: 'r', sessionId: 's', cwd: 'C:\\w', prompt: 'p' });
+  assert.deepEqual(command, { v: 1, type: 'execute', request_id: 'r', session_id: 's', cwd: 'C:\\w', prompt: 'p' });
+  const withModel = buildExecute({ requestId: 'r', sessionId: 's', cwd: 'C:\\w', prompt: 'p', model: { provider: 'a', id: 'b' } });
+  assert.deepEqual(withModel.model, { provider: 'a', id: 'b' });
+});
+
+test('buildApprovalReply 拒绝非法决策', () => {
+  assert.equal(buildApprovalReply('a', 'allow').decision, 'allow');
+  assert.throws(() => buildApprovalReply('a', 'maybe'));
+  assert.deepEqual(APPROVAL_DECISIONS, ['allow', 'allow_session', 'deny']);
+});
+
+test('buildCancel 携带 request_id', () => {
+  assert.deepEqual(buildCancel('r1'), { v: 1, type: 'cancel', request_id: 'r1' });
+});
+
+test('错误码是稳定契约', () => {
+  assert.equal(ERROR_CODES.MISSING_RESULT, 'CLAW_MISSING_RESULT');
+  assert.equal(ERROR_CODES.RESUME_REJECTED, 'CLAW_RESUME_REJECTED');
+});

@@ -1,0 +1,330 @@
+/**
+ * RuntimeClient —— Claw 核心与 claw-runtime 的唯一连接。
+ *
+ * 职责：
+ *   - 起/停子进程、握手、超时；
+ *   - 把命令与帧按 request_id 关联；
+ *   - 把帧翻译成 Claw 事件推给上层；
+ *   - 进程异常退出时，把未完成的轮次收敛成明确失败（绝不静默当成功）。
+ *
+ * 不做的事：不做会话持久化、不决定 session_id、不重试。
+ */
+import { spawn } from 'node:child_process';
+import { createInterface } from 'node:readline';
+import {
+  ERROR_CODES,
+  RESULT_STATUS,
+  buildApprovalReply,
+  buildCancel,
+  buildExecute,
+  buildShutdown,
+  parseLine,
+  translate,
+} from '../protocol/index.js';
+
+let requestSeq = 0;
+
+function nextRequestId() {
+  requestSeq += 1;
+  return `req-${Date.now().toString(36)}-${requestSeq}`;
+}
+
+export class RuntimeClient {
+  #child = null;
+  #readline = null;
+  #stderrReadline = null;
+  #ready = null;
+  #started = false;
+  #closed = false;
+  #active = null;
+  #listeners = new Set();
+  #pendingApprovals = new Map();
+
+  /**
+   * @param {object} options
+   * @param {string} options.command 可执行文件
+   * @param {string[]} [options.args]
+   * @param {string} [options.cwd]
+   * @param {Record<string,string>} [options.env]
+   * @param {number} [options.handshakeTimeoutMs]
+   * @param {(frame:object) => Promise<string>|string} [options.onApproval] 返回 allow/allow_session/deny
+   * @param {(line:string) => void} [options.onStderr]
+   */
+  constructor({
+    command,
+    args = [],
+    cwd,
+    env = {},
+    handshakeTimeoutMs = 20_000,
+    onApproval = null,
+    onStderr = null,
+  }) {
+    if (!command) throw new Error('RuntimeClient requires a command');
+    this.command = command;
+    this.args = args;
+    this.cwd = cwd;
+    this.env = env;
+    this.handshakeTimeoutMs = handshakeTimeoutMs;
+    this.onApproval = onApproval;
+    this.onStderr = onStderr;
+  }
+
+  get isAlive() {
+    return this.#started && !this.#closed;
+  }
+
+  /** 订阅 Claw 事件（已翻译）。返回退订函数。 */
+  onEvent(listener) {
+    this.#listeners.add(listener);
+    return () => this.#listeners.delete(listener);
+  }
+
+  #emit(event) {
+    for (const listener of this.#listeners) {
+      try {
+        listener(event);
+      } catch {
+        /* 监听器异常不能影响协议处理 */
+      }
+    }
+  }
+
+  /** 启动子进程并等待 ready 帧。 */
+  async start() {
+    if (this.#started) throw new Error('client already started');
+    this.#child = spawn(this.command, this.args, {
+      cwd: this.cwd,
+      env: { ...process.env, ...this.env },
+      stdio: ['pipe', 'pipe', 'pipe'],
+      windowsHide: true,
+    });
+
+    const readyPromise = new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        reject(Object.assign(new Error(`handshake timed out after ${this.handshakeTimeoutMs}ms`), { code: ERROR_CODES.HANDSHAKE_TIMEOUT }));
+      }, this.handshakeTimeoutMs);
+      this.#ready = {
+        resolve: (frame) => {
+          clearTimeout(timer);
+          resolve(frame);
+        },
+        reject: (error) => {
+          clearTimeout(timer);
+          reject(error);
+        },
+        seen: false,
+      };
+    });
+
+    this.#child.on('error', (error) => {
+      const failure = Object.assign(new Error(`failed to spawn runtime: ${error.message}`), { code: ERROR_CODES.SPAWN_FAILED });
+      this.#ready?.reject(failure);
+      this.#failActive(ERROR_CODES.RUNTIME_EXIT, failure.message);
+    });
+
+    this.#child.on('close', (code, signal) => {
+      this.#closed = true;
+      const reason = signal ? `signal ${signal}` : `code ${code}`;
+      this.#ready?.reject(Object.assign(new Error(`runtime exited during handshake (${reason})`), { code: ERROR_CODES.RUNTIME_EXIT }));
+      this.#failActive(ERROR_CODES.RUNTIME_EXIT, `runtime exited (${reason}) before sending result`);
+    });
+
+    this.#readline = createInterface({ input: this.#child.stdout, crlfDelay: Infinity });
+    this.#readline.on('line', (line) => this.#handleLine(line));
+
+    if (this.#child.stderr) {
+      this.#stderrReadline = createInterface({ input: this.#child.stderr, crlfDelay: Infinity });
+      this.#stderrReadline.on('line', (line) => {
+        if (line.trim() && this.onStderr) this.onStderr(line);
+      });
+    }
+
+    const ready = await readyPromise;
+    this.#started = true;
+    this.#emit({ kind: 'runtime.ready', capabilities: ready.capabilities ?? {}, from: 'ready', requestId: null });
+    return ready;
+  }
+
+  #handleLine(line) {
+    if (!line.trim()) return;
+    const parsed = parseLine(line);
+    if (!parsed.ok) {
+      this.#emit({ kind: 'run.failed', code: parsed.code, message: parsed.message, from: 'parse', requestId: null });
+      return;
+    }
+    const frame = parsed.frame;
+
+    if (!this.#ready?.seen) {
+      if (frame.type !== 'ready') {
+        this.#ready?.reject(Object.assign(new Error(`first frame must be ready, got ${frame.type}`), { code: ERROR_CODES.INVALID_FRAME }));
+        return;
+      }
+      this.#ready.seen = true;
+      this.#ready.resolve(frame);
+      return;
+    }
+
+    if (frame.type === 'approval') {
+      void this.#handleApproval(frame);
+      return;
+    }
+    if (frame.type === 'protocol_error') {
+      this.#emit(translate(frame));
+      return;
+    }
+
+    const active = this.#active;
+    if (active && frame.request_id !== active.requestId) {
+      // 迟到/串台的帧：丢弃，不影响当前轮。
+      return;
+    }
+    this.#emit(translate(frame));
+  }
+
+  async #handleApproval(frame) {
+    this.#emit(translate(frame));
+    let decision = 'deny';
+    if (this.onApproval) {
+      try {
+        const answered = await this.onApproval(frame);
+        if (['allow', 'allow_session', 'deny'].includes(answered)) decision = answered;
+      } catch {
+        decision = 'deny';
+      }
+    }
+    if (this.#closed) return;
+    this.send(buildApprovalReply(frame.approval_id, decision));
+  }
+
+  /** 原样发送一条命令（返回是否写入成功）。 */
+  send(command) {
+    if (!this.#child || this.#closed || !this.#child.stdin?.writable) return false;
+    return this.#child.stdin.write(`${JSON.stringify(command)}\n`);
+  }
+
+  /**
+   * 发起一轮。
+   * @returns {{requestId:string, cancel:()=>void, result:Promise<object>}}
+   */
+  execute({
+    sessionId,
+    prompt,
+    cwd,
+    model = null,
+    reasoningEffort = null,
+    approvalPolicy = null,
+    turnTimeoutMs = 0,
+  }) {
+    if (!this.isAlive) throw Object.assign(new Error('runtime is not ready'), { code: ERROR_CODES.RUNTIME_EXIT });
+    if (this.#active) throw Object.assign(new Error('runtime is busy'), { code: ERROR_CODES.BUSY });
+    if (!sessionId) throw new Error('execute requires sessionId (Claw 生成并持有)');
+    if (typeof prompt !== 'string' || prompt.trim() === '') throw new Error('execute requires a non-empty prompt');
+
+    const requestId = nextRequestId();
+    const events = [];
+    let settle;
+    const result = new Promise((resolve) => {
+      settle = resolve;
+    });
+
+    const timer = turnTimeoutMs > 0
+      ? setTimeout(() => {
+          this.#emit({ kind: 'run.failed', code: ERROR_CODES.TURN_TIMEOUT, message: `turn exceeded ${turnTimeoutMs}ms`, from: 'timeout', requestId });
+          this.#finish(ERROR_CODES.TURN_TIMEOUT, requestId, `turn exceeded ${turnTimeoutMs}ms`);
+        }, turnTimeoutMs)
+      : null;
+
+    const unsubscribe = this.onEvent((event) => {
+      if (event.requestId !== requestId) return;
+      events.push(event);
+      if (event.kind === 'turn.ended') {
+        if (timer) clearTimeout(timer);
+        unsubscribe();
+        this.#active = null;
+        settle(this.#toOutcome(event, events));
+      }
+    });
+
+    this.#active = { requestId, finish: settle, events };
+    const command = buildExecute({
+      requestId,
+      sessionId,
+      cwd: cwd ?? this.cwd ?? process.cwd(),
+      prompt,
+      model,
+      reasoningEffort,
+      approvalPolicy,
+    });
+    if (!this.send(command)) {
+      this.#finish(ERROR_CODES.RUNTIME_EXIT, requestId, 'runtime stdin is not writable');
+    }
+
+    return {
+      requestId,
+      cancel: () => this.cancel(requestId),
+      result,
+    };
+  }
+
+  cancel(requestId) {
+    if (!requestId) return false;
+    return this.send(buildCancel(requestId));
+  }
+
+  #finish(code, requestId, message) {
+    const active = this.#active;
+    if (!active || active.requestId !== requestId) return;
+    this.#active = null;
+    active.finish({
+      ok: false,
+      status: RESULT_STATUS.FAILED,
+      sessionId: null,
+      text: '',
+      stopReason: null,
+      resumeRejected: false,
+      error: { code, message },
+      events: active.events,
+    });
+  }
+
+  #failActive(code, message) {
+    if (this.#active) this.#finish(code, this.#active.requestId, message);
+  }
+
+  #toOutcome(event, events) {
+    return {
+      ok: event.status === RESULT_STATUS.COMPLETED,
+      status: event.status,
+      sessionId: event.sessionId,
+      text: event.text,
+      stopReason: event.stopReason,
+      resumeRejected: event.resumeRejected,
+      error: event.error,
+      events,
+    };
+  }
+
+  /** 优雅关闭：发 shutdown，等退出，必要时强杀。 */
+  async close({ timeoutMs = 3_000 } = {}) {
+    if (!this.#child || this.#closed) return;
+    this.send(buildShutdown());
+    const child = this.#child;
+    const exited = new Promise((resolve) => {
+      if (this.#closed) return resolve();
+      child.once('close', resolve);
+    });
+    const timer = setTimeout(() => {
+      if (!this.#closed) child.kill();
+    }, timeoutMs);
+    try {
+      await exited;
+    } finally {
+      clearTimeout(timer);
+      this.#readline?.close();
+      this.#stderrReadline?.close();
+      this.#closed = true;
+    }
+  }
+}
+
+export { buildExecute, buildCancel, buildApprovalReply, buildShutdown };

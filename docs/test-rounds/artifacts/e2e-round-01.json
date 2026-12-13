@@ -1,0 +1,85 @@
+{
+  "at": "2026-12-13T11:49:49.345Z",
+  "bootMs": 1968,
+  "workspace": "D:\\workspace\\dsh-desktop-bot\\dsh-desktop-bot\\.e2e-workspace",
+  "sessionId": "claw-e2e-mxls78tu",
+  "turns": [
+    {
+      "turn": 1,
+      "ms": 4303,
+      "ok": true,
+      "status": "completed",
+      "sessionId": "claw-e2e-mxls78tu",
+      "text": "文件 e2e-notes.md 已创建，其中内容只有一行 `# Claw E2E`。",
+      "stopReason": "completed",
+      "error": null,
+      "eventKinds": [
+        "session.bound",
+        "reasoning.delta",
+        "usage.reported",
+        "tool.started",
+        "tool.finished",
+        "assistant.delta",
+        "turn.ended"
+      ]
+    },
+    {
+      "turn": 2,
+      "ms": 534,
+      "ok": true,
+      "status": "completed",
+      "sessionId": "claw-e2e-mxls78tu",
+      "text": "e2e-notes.md",
+      "stopReason": "completed",
+      "error": null,
+      "eventKinds": [
+        "session.bound",
+        "assistant.delta",
+        "usage.reported",
+        "turn.ended"
+      ]
+    }
+  ],
+  "checks": [
+    {
+      "name": "第 1 轮完成",
+      "ok": true,
+      "detail": "completed "
+    },
+    {
+      "name": "第 1 轮返回同一 session",
+      "ok": true,
+      "detail": "claw-e2e-mxls78tu"
+    },
+    {
+      "name": "第 1 轮有工具调用",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "工作目录出现产物",
+      "ok": true,
+      "detail": "e2e-notes.md"
+    },
+    {
+      "name": "第 2 轮完成",
+      "ok": true,
+      "detail": "completed "
+    },
+    {
+      "name": "第 2 轮仍是同一 session",
+      "ok": true,
+      "detail": "claw-e2e-mxls78tu"
+    },
+    {
+      "name": "第 2 轮记得上一轮文件名",
+      "ok": true,
+      "detail": "e2e-notes.md"
+    },
+    {
+      "name": "第 2 轮明显快于第 1 轮（热进程复用）",
+      "ok": true,
+      "detail": "534ms vs 4303ms"
+    }
+  ]
+}

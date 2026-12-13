@@ -1,0 +1,398 @@
+/**
+ * Claw stdio runtime —— 跑在 DSH profile 里的热进程。
+ *
+ * 与 Claw 核心之间只有 stdin/stdout 的 JSON Lines（docs/PROTOCOL.md）。
+ * 一个进程内可连续处理多个 execute：这是相对 DSH 自带 headless runner
+ * 唯一的结构性差异（它一进程一轮）。
+ *
+ * 依赖说明：本包不从 npm 安装 @deepseek-ai/*，而是在运行时从 DSH 安装目录
+ * 以绝对 file URL 动态导入（profile 的 node_modules 里没有这些包）。
+ */
+import { createInterface } from 'node:readline';
+import { pathToFileURL } from 'node:url';
+
+export const name = 'claw-runtime';
+export const inject = ['agents', 'sessions', 'agentDefaultModel'];
+
+const PROTOCOL_VERSION = 1;
+const RUNTIME_NAME = 'claw';
+
+/* ------------------------------------------------------------------ */
+/* DSH 安装目录内的模块解析                                              */
+/* ------------------------------------------------------------------ */
+
+function installRoot() {
+  return process.execPath.replace(/[\\/]DeepSeek Harness\.exe$/i, '');
+}
+
+function asarModuleUrl(pkg, entry = 'lib/index.js') {
+  const base = `${installRoot()}/resources/app.asar/dsh/node_modules/${pkg}/${entry}`;
+  return pathToFileURL(base).href;
+}
+
+async function importDsh(pkg, entry) {
+  return import(asarModuleUrl(pkg, entry));
+}
+
+/* ------------------------------------------------------------------ */
+/* 工具函数                                                             */
+/* ------------------------------------------------------------------ */
+
+function contentText(message) {
+  const blocks = message?.content ?? [];
+  const parts = [];
+  for (const block of blocks) {
+    if (block?.type === 'text' && typeof block.text === 'string') parts.push(block.text);
+  }
+  return parts.join('');
+}
+
+function errorFacts(error, fallbackCode) {
+  const code = typeof error?.code === 'string' && error.code !== '' ? error.code : fallbackCode;
+  const message = error instanceof Error && error.message ? error.message : String(error ?? 'runtime error');
+  return { code, message };
+}
+
+function isSessionNotFound(error) {
+  // 只认明确的“会话不存在”信号；其它 resume 失败必须原样抛出，
+  // 否则一次真正的损坏会被静默当成“新会话”（违反架构文档 D1）。
+  const code = String(error?.code ?? '');
+  const errorName = String(error?.name ?? '');
+  const message = String(error?.message ?? '');
+  if (code === 'SESSION_QUERY_SESSION_NOT_FOUND') return true;
+  if (code.endsWith('_NOT_FOUND')) return true;
+  if (errorName === 'SessionPersistenceNotFoundError') return true;
+  return /^session "[^"]*" (not found|does not exist)/i.test(message);
+}
+
+function statusOf(reason, cancelledByHost) {
+  if (reason?.kind === 'completed' || reason?.kind === 'max-tokens') return 'completed';
+  if (reason?.kind === 'aborted') return cancelledByHost ? 'cancelled' : 'failed';
+  return 'failed';
+}
+
+/* ------------------------------------------------------------------ */
+/* 服务端                                                               */
+/* ------------------------------------------------------------------ */
+
+class StdioServer {
+  constructor(ctx, config) {
+    this.ctx = ctx;
+    this.config = config ?? {};
+    this.live = new Map(); // sessionId -> { handle, agent }
+    this.busy = false;
+    this.closed = false;
+    this.cancelledRequest = null;
+    this.loaded = null;
+    this.modules = null;
+  }
+
+  log(message) {
+    process.stderr.write(`[claw-runtime] ${message}\n`);
+  }
+
+  write(frame) {
+    if (this.closed) return;
+    process.stdout.write(`${JSON.stringify({ v: PROTOCOL_VERSION, ...frame })}\n`);
+  }
+
+  protocolError(code, message, requestId) {
+    this.write({ type: 'protocol_error', ...(requestId ? { request_id: requestId } : {}), code, message });
+  }
+
+  async start() {
+    this.loaded = this.ctx.get('loader')?.await?.() ?? Promise.resolve();
+    await this.loaded;
+    this.modules = await this.loadModules();
+    this.write({
+      type: 'ready',
+      runtime: RUNTIME_NAME,
+      protocol_version: PROTOCOL_VERSION,
+      capabilities: { session_resume: true, session_cancel: true, approval: false, questions: false },
+    });
+    const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
+    lines.on('line', (line) => {
+      void this.handleLine(line);
+    });
+    lines.on('close', () => this.shutdown());
+    this.log('ready');
+  }
+
+  async loadModules() {
+    const [llm, agent] = await Promise.all([
+      importDsh('@deepseek-ai/dsh-llm'),
+      importDsh('@deepseek-ai/dsh-agent'),
+    ]).catch((error) => {
+      throw new Error(`cannot load DSH modules from ${installRoot()}: ${errorFacts(error, 'MODULE_LOAD_FAILED').message}`);
+    });
+    return { createUserMessage: llm.createUserMessage, installModelSelection: agent.installModelSelection };
+  }
+
+  async handleLine(line) {
+    if (!line.trim()) return;
+    let command;
+    try {
+      command = JSON.parse(line);
+    } catch {
+      this.protocolError('CLAW_INVALID_COMMAND', 'command is not JSON');
+      return;
+    }
+    if (command?.v !== PROTOCOL_VERSION) {
+      this.protocolError('CLAW_INVALID_COMMAND', `unsupported protocol version: ${String(command?.v)}`, command?.request_id);
+      return;
+    }
+    switch (command.type) {
+      case 'execute':
+        if (this.busy) {
+          this.protocolError('CLAW_BUSY', 'this runtime accepts one execute at a time', command.request_id);
+          return;
+        }
+        await this.execute(command);
+        return;
+      case 'cancel':
+        this.cancelRequested = command.request_id;
+        return;
+      case 'approval_reply':
+        // 协议预留：当前 runtime 不支持审批（capabilities.approval = false）。
+        return;
+      case 'shutdown':
+        this.shutdown();
+        return;
+      default:
+        this.protocolError('CLAW_INVALID_COMMAND', `unknown command type: ${String(command.type)}`, command.request_id);
+    }
+  }
+
+  async execute(command) {
+    const requestId = command.request_id;
+    const sessionId = command.session_id;
+    if (!requestId || !sessionId || !command.prompt || !command.cwd) {
+      this.protocolError('CLAW_INVALID_COMMAND', 'execute requires request_id, session_id, prompt and cwd', requestId);
+      return;
+    }
+    this.busy = true;
+    let agent = null;
+    let handle = null;
+    let resumed = false;
+    let disposeEvents = () => {};
+    let assistantText = '';
+    let turnEnd = null;
+
+    try {
+      const resolved = await this.resolveAgent(command);
+      agent = resolved.agent;
+      handle = resolved.handle;
+      resumed = resolved.resumed;
+
+      await agent.whenIdle();
+      this.write({ type: 'session', request_id: requestId, session_id: sessionId, resumed });
+
+      const onSessionEvent = (session, event) => {
+        if (String(session?.id) !== String(sessionId)) return;
+        try {
+          this.forwardSessionEvent(requestId, sessionId, event, {
+            onText: (text) => {
+              assistantText += text;
+            },
+            onEnd: (reason) => {
+              turnEnd = reason;
+            },
+          });
+        } catch (error) {
+          this.log(`forward error: ${errorFacts(error, 'FORWARD_FAILED').message}`);
+        }
+      };
+      const offSession = this.ctx.on('session/event', onSessionEvent);
+      const offStream = this.ctx.on('agent/assistant-stream', ({ agent: subject, frame }) => {
+        if (String(subject?.id) !== String(sessionId)) return;
+        if (frame?.type !== 'chunk') return;
+        const chunk = frame.chunk;
+        if (chunk?.type === 'text-delta' && chunk.text) {
+          assistantText += chunk.text;
+          this.write({ type: 'text', request_id: requestId, content: chunk.text });
+        } else if (chunk?.type === 'reasoning-delta' && chunk.text) {
+          this.write({ type: 'thinking', request_id: requestId, content: chunk.text });
+        }
+      });
+      disposeEvents = () => {
+        offSession?.();
+        offStream?.();
+      };
+
+      agent.followup(this.modules.createUserMessage({
+        content: [{ type: 'text', text: command.prompt }],
+        source: { kind: 'user' },
+      }));
+      await agent.whenIdle();
+      await this.ctx.sessions.flush(agent.session);
+
+      const cancelledByHost = this.cancelRequested === requestId;
+      this.cancelRequested = null;
+      const status = statusOf(turnEnd, cancelledByHost);
+      this.write({
+        type: 'result',
+        request_id: requestId,
+        status,
+        session_id: sessionId,
+        output: assistantText,
+        stop_reason: turnEnd?.kind ?? 'unknown',
+        resume_rejected: Boolean(resumed === false && command.__wasResume),
+        ...(status === 'failed'
+          ? {
+              error: turnEnd?.kind === 'error' && turnEnd.error
+                ? { code: turnEnd.error.code ?? 'CLAW_TURN_FAILED', message: turnEnd.error.message ?? 'model error' }
+                : turnEnd?.kind === 'aborted'
+                  ? { code: 'CLAW_CANCELLED_UNEXPECTEDLY', message: 'runtime cancelled a turn that the host did not cancel' }
+                  : { code: 'CLAW_TURN_FAILED', message: `turn ended with reason "${turnEnd?.kind ?? 'unknown'}"` },
+            }
+          : {}),
+      });
+    } catch (error) {
+      const facts = errorFacts(error, 'CLAW_EXECUTION_FAILED');
+      this.log(`execute failed: ${facts.code} ${facts.message}`);
+      if (error?.stack) this.log(String(error.stack).split('\n').slice(0, 4).join('\n'));
+      const resumeRejected = Boolean(command.__wasResume);
+      this.write({
+        type: 'result',
+        request_id: requestId,
+        status: 'failed',
+        session_id: sessionId,
+        ...(resumeRejected && facts.code === 'SESSION_NOT_FOUND'
+          ? { resume_rejected: true, error: { code: 'CLAW_RESUME_REJECTED', message: facts.message } }
+          : { error: facts }),
+      });
+    } finally {
+      disposeEvents();
+      this.cancelRequested = null;
+      this.busy = false;
+      if (handle && !this.live.has(sessionId)) {
+        this.live.set(sessionId, { handle, agent });
+      }
+    }
+  }
+
+  /**
+   * session_id 由 host 生成：
+   *   1) 本进程里活着 → 直接复用（热路径）
+   *   2) 持久化里有 → resume
+   *   3) 都没有 → create（仅此一种情况允许“新建”）
+   */
+  async resolveAgent(command) {
+    const sessionId = command.session_id;
+    const liveEntry = this.live.get(sessionId);
+    if (liveEntry) return { ...liveEntry, resumed: true };
+
+    const setup = (agentCtx) => {
+      this.modules.installModelSelection?.(agentCtx);
+    };
+    const agentOptions = command.model
+      ? {
+          provider: command.model.provider,
+          model: command.model.id,
+          ...(command.reasoning_effort ? { reasoningEffort: command.reasoning_effort } : {}),
+        }
+      : undefined;
+
+    try {
+      command.__wasResume = true;
+      const handle = await this.ctx.agents.resume({ resumeSessionId: sessionId, agentOptions, setup });
+      const resumedCwd = handle.agent?.session?.header?.cwd;
+      if (resumedCwd !== undefined && resumedCwd !== command.cwd) {
+        throw Object.assign(new Error(`session was recorded in "${resumedCwd}", not "${command.cwd}"`), { code: 'CLAW_CWD_MISMATCH' });
+      }
+      return { handle, agent: handle.agent, resumed: true };
+    } catch (error) {
+      if (!isSessionNotFound(error)) throw error;
+    }
+
+    command.__wasResume = false;
+    const handle = await this.ctx.agents.create({
+      sessionId,
+      meta: { cwd: command.cwd },
+      agentOptions: agentOptions ?? this.defaultAgentOptions(),
+      setup,
+    });
+    return { handle, agent: handle.agent, resumed: false };
+  }
+
+  defaultAgentOptions() {
+    const selection = this.ctx.get('agentDefaultModel')?.currentSelection?.();
+    if (!selection) return undefined;
+    return { ...selection };
+  }
+
+  forwardSessionEvent(requestId, sessionId, event, sinks) {
+    switch (event.type) {
+      case 'tool/call':
+        this.write({
+          type: 'tool_call',
+          request_id: requestId,
+          call_id: String(event.data.callId),
+          name: event.data.name,
+          arguments: event.data.arguments,
+        });
+        return;
+      case 'tool/result': {
+        const message = event.data.message;
+        const callId = String(message?.toolCallId ?? message?.content?.[0]?.toolCallId ?? 'unknown');
+        const name = event.data.error?.name ?? 'tool';
+        this.write({
+          type: 'tool_result',
+          request_id: requestId,
+          call_id: callId,
+          name,
+          output: contentText(message),
+          is_error: message?.isError === true || event.data.error !== undefined,
+        });
+        return;
+      }
+      case 'assistant/message':
+        if (event.data.usage) {
+          this.write({
+            type: 'usage',
+            request_id: requestId,
+            provider: event.data.message?.source?.provider,
+            model: event.data.message?.source?.model,
+            input_tokens: event.data.usage.inputTokens ?? 0,
+            output_tokens: event.data.usage.outputTokens ?? 0,
+            ...(event.data.usage.cacheReadTokens === undefined ? {} : { cache_read_tokens: event.data.usage.cacheReadTokens }),
+            ...(event.data.usage.cacheWriteTokens === undefined ? {} : { cache_write_tokens: event.data.usage.cacheWriteTokens }),
+          });
+        }
+        return;
+      case 'turn/end':
+        sinks.onEnd(event.data.reason);
+        return;
+      default:
+        return;
+    }
+  }
+
+  shutdown() {
+    if (this.closed) return;
+    this.closed = true;
+    try {
+      this.ctx.get('appExit')?.(0);
+    } catch {
+      /* ignore */
+    }
+    setTimeout(() => process.exit(0), 300).unref();
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* 插件入口                                                             */
+/* ------------------------------------------------------------------ */
+
+export function apply(ctx, config) {
+  const server = new StdioServer(ctx, config);
+  server.start().catch((error) => {
+    process.stderr.write(`[claw-runtime] fatal: ${errorFacts(error, 'START_FAILED').message}\n`);
+    try {
+      ctx.get('appExit')?.(1);
+    } catch {
+      /* ignore */
+    }
+    setTimeout(() => process.exit(1), 100).unref();
+  });
+}

@@ -1,0 +1,13 @@
+{
+  "name": "@claw/dsh-runtime",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Claw stdio runtime: a warm JSONL server over a DSH profile.",
+  "main": "index.js",
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}
