@@ -907,38 +907,53 @@ function clearAttachments() {
 }
 
 function renderAttachments() {
-  const box = $('composer-atts');
-  box.textContent = '';
-  box.hidden = pendingAttachments.length === 0;
+  const images = $('composer-atts');
+  const refs = $('composer-refs');
+  images.textContent = '';
+  refs.textContent = '';
+  let imageCount = 0;
+  let fileCount = 0;
   for (const item of pendingAttachments) {
-    const chip = document.createElement('div');
-    chip.className = item.kind === 'image' ? 'att att--image' : 'att';
     if (item.kind === 'image') {
+      imageCount += 1;
+      const chip = document.createElement('div');
+      chip.className = 'att att--image';
       const img = document.createElement('img');
       img.src = item.url;
       img.alt = item.name;
       chip.appendChild(img);
-    } else {
-      const icon = document.createElement('span');
-      icon.className = 'att-ico';
-      icon.innerHTML = FILE_ICON;
-      const name = document.createElement('span');
-      name.className = 'att-name';
-      name.textContent = item.name;
-      const size = document.createElement('span');
-      size.className = 'att-size';
-      size.textContent = formatBytes(item.size);
-      chip.append(icon, name, size);
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'att-x';
+      remove.setAttribute('aria-label', `移除 ${item.name}`);
+      remove.innerHTML = X_ICON;
+      remove.addEventListener('click', () => removeAttachment(item.id));
+      chip.appendChild(remove);
+      images.appendChild(chip);
+      continue;
     }
+
+    // 文件：和文本同一区域的内联引用（原型 .ref）
+    fileCount += 1;
+    const ref = document.createElement('span');
+    ref.className = 'ref';
+    const icon = document.createElement('span');
+    icon.className = 'att-ico';
+    icon.innerHTML = FILE_ICON;
+    const name = document.createElement('span');
+    name.className = 'ref-name';
+    name.textContent = item.name;
     const remove = document.createElement('button');
     remove.type = 'button';
-    remove.className = 'att-x';
+    remove.className = 'ref-x';
     remove.setAttribute('aria-label', `移除 ${item.name}`);
     remove.innerHTML = X_ICON;
     remove.addEventListener('click', () => removeAttachment(item.id));
-    chip.appendChild(remove);
-    box.appendChild(chip);
+    ref.append(icon, name, remove);
+    refs.appendChild(ref);
   }
+  images.hidden = imageCount === 0;
+  refs.hidden = fileCount === 0;
 }
 
 async function attachmentsPayload() {

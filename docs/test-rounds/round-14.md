@@ -50,6 +50,18 @@
 单行气泡，文本压成空格、超过 20 字截断加 `…`；点击滚到对应消息。
 主题重建后 `entryNodes` 会清空，点击逻辑按 DOM 里的 `.cm-msg--user` 顺序兜底。
 
+## 5.1 修正：文件引用在输入区里，不在图片行
+
+第一版把图片和文件都堆在输入框上方的 `.composer-atts` 行里，和原型不符。
+原型是两处：
+
+- 图片：`.composer-atts` 缩略图行（输入框上方）；
+- 文件：`.composer-field` 里的 `.composer-refs` 内联引用，**与文本同一区域、在光标前**。
+
+已按原型拆开：`renderAttachments()` 把 image 渲染成 `.att--image` 放进 `#composer-atts`，
+file 渲染成 `.ref`（图标 + 文件名 + 移除键，高 26px）放进 `#composer-refs`。
+截图 `docs/imgs/ui-composer-refs-v0.3.png`：图片在上方一行，`notes.md` 在文本左侧。
+
 ## 6. 测试
 
 - 全量 **113/113**（新增：execute 附件协议、用户消息带附件名、server 附件校验与 turn.started 透传）
