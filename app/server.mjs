@@ -258,7 +258,7 @@ export async function startServer(options = {}) {
           const bytes = Buffer.from(item.data, 'base64');
           const file = `${randomUUID()}${uploadExtension(item)}`;
           await writeFile(path.join(uploadsDir, file), bytes);
-          storedAttachments.push({ ...item, url: `/api/uploads/${file}` });
+          storedAttachments.push({ ...item, url: `/api/uploads/${file}`, size: bytes.length });
         }
         try {
           const turn = core.send(conversation.id, body.text, {

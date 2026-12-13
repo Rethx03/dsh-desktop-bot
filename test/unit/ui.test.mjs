@@ -46,28 +46,27 @@ test('一轮文本：用户消息 → 流式助手消息', () => {
   assert.ok(actions.some((a) => a.op === 'push' && a.text === '你'));
 });
 
-test('用户消息带图片附件：图片本身进消息区，只有文件写名字', () => {
+test('用户消息的附件显示在气泡内（atts：图片缩略图 + 文件标签）', () => {
   const { model } = run([
     {
       kind: 'turn.started',
       turnId: 't1',
       prompt: '看看这张图',
       attachments: [
-        { kind: 'image', name: 'shot.png', url: '/api/uploads/x.png' },
-        { kind: 'file', name: 'notes.md' },
+        { kind: 'image', name: 'shot.png', url: '/api/uploads/x.png', size: 4096 },
+        { kind: 'file', name: 'notes.md', size: 5 },
       ],
     },
   ]);
   const snapshot = model.snapshot();
   const user = snapshot.find((m) => m.kind === 'text' && m.role === 'user');
-  assert.equal(user.text, '看看这张图\n\n附件：notes.md');
-  const image = snapshot.find((m) => m.kind === 'image');
-  assert.equal(image.src, '/api/uploads/x.png');
-  assert.equal(image.caption, 'shot.png');
-  // 图片名不能再以文本形式出现
-  assert.ok(!user.text.includes('shot.png'));
-  // 图片卡排在用户消息之后
-  assert.ok(snapshot.indexOf(image) > snapshot.indexOf(user));
+  assert.equal(user.text, '看看这张图', '文件名不再拼进正文');
+  assert.deepEqual(user.atts, [
+    { kind: 'image', name: 'shot.png', size: '4.0 KB', src: '/api/uploads/x.png' },
+    { kind: 'file', name: 'notes.md', size: '5 B' },
+  ]);
+  // 不再额外拆出独立的 image 消息
+  assert.equal(snapshot.filter((m) => m.kind === 'image').length, 0);
 });
 
 test('工具调用：开始与结束更新同一条', () => {

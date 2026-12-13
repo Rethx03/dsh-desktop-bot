@@ -484,6 +484,7 @@ export class ClawCore {
                 kind: item.kind,
                 name: item.name ?? '',
                 ...(item.url ? { url: item.url } : {}),
+                ...(typeof item.size === 'number' ? { size: item.size } : {}),
               })),
             }
           : {}),

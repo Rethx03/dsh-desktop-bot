@@ -9,6 +9,23 @@ import { toolLabel, toolTarget } from './tool-labels.js';
 let seq = 0;
 const nextId = (prefix) => `${prefix}-${++seq}`;
 
+function formatBytes(bytes) {
+  if (!Number.isFinite(bytes)) return '';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+
+/** DSH 附件元数据 → claw-messages 消息里的 atts（图片带 src，文件带大小）。 */
+function messageAttachments(attachments) {
+  return attachments.map((item) => ({
+    kind: item.kind,
+    name: item.name ?? '',
+    ...(typeof item.size === 'number' ? { size: formatBytes(item.size) } : {}),
+    ...(item.kind === 'image' && item.url ? { src: item.url } : {}),
+  }));
+}
+
 /** 重置内部计数（测试用）。 */
 export function resetIds() {
   seq = 0;
@@ -44,22 +61,17 @@ export class ChatModel {
         this.#failureId = null;
         {
           const attachments = Array.isArray(event.attachments) ? event.attachments : [];
-          // 文件显示成「附件：名称」；图片不写名字，下面渲染成图片卡。
-          const fileNames = attachments.filter((item) => item.kind === 'file').map((item) => item.name).filter(Boolean);
-          const text = [String(event.prompt ?? '').trim(), fileNames.length > 0 ? `附件：${fileNames.join('、')}` : '']
-            .filter(Boolean)
-            .join('\n\n');
-          const message = { id: nextId('user'), kind: 'text', role: 'user', text, attachments };
+          // 附件跟输入框里一样显示在用户消息气泡内（claw-messages 的 atts）：
+          // 图片是缩略图，文件是图标 + 名称 + 大小；不再把文件名塞进正文。
+          const message = {
+            id: nextId('user'),
+            kind: 'text',
+            role: 'user',
+            text: String(event.prompt ?? '').trim(),
+            ...(attachments.length > 0 ? { atts: messageAttachments(attachments) } : {}),
+          };
           this.#messages.push(message);
-          const actions = [{ op: 'append', message }];
-          // 图片本身进消息区：src 是服务端落盘后的 URL，回放时不依赖内存里的 base64。
-          for (const item of attachments) {
-            if (item.kind !== 'image' || !item.url) continue;
-            const image = { id: nextId('image'), kind: 'image', src: item.url, caption: item.name ?? '' };
-            this.#messages.push(image);
-            actions.push({ op: 'append', message: image });
-          }
-          return actions;
+          return [{ op: 'append', message }];
         }
 
       case 'reasoning.delta': {

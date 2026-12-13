@@ -361,6 +361,7 @@ test('附件：校验类型与数量，正常附件进入 turn.started', async (
   const started = events.find((event) => event.kind === 'turn.started');
   assert.equal(started.attachments[0].kind, 'file');
   assert.equal(started.attachments[0].name, 'notes.md');
+  assert.equal(started.attachments[0].size, 2);
   assert.match(started.attachments[0].url, /^\/api\/uploads\/[0-9a-f-]+\.md$/);
 
   // 附件真实落盘，并且能按 URL 回读（消息区图片预览就走这条）
