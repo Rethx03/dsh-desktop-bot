@@ -10,13 +10,14 @@
  * 用 CJS 写主进程：Electron 的 ESM main 对 'electron' 的解析不稳定（会被
  * node_modules/electron 的启动器包截胡），require('electron') 才是内置模块。
  */
-const { app, BrowserWindow, ipcMain, dialog, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, nativeImage } = require('electron');
 const path = require('node:path');
 const { writeFile } = require('node:fs/promises');
 const { pathToFileURL } = require('node:url');
 
 const here = __dirname;
 const repoRoot = path.resolve(here, '..');
+const iconPath = path.join(repoRoot, 'build', 'icon.ico');
 const capturePath = process.env.CLAW_CAPTURE;
 const captureDelay = Number(process.env.CLAW_CAPTURE_DELAY ?? 2500);
 
@@ -34,6 +35,9 @@ async function shutdown() {
 async function boot() {
   const { startServer } = await import(pathToFileURL(path.join(repoRoot, 'app', 'server.mjs')).href);
 
+  // 任务栏图标按 appId 归组；图标文件在 build/icon.ico（由 source-icon.png 生成）。
+  app.setAppUserModelId('com.claw.desktop');
+
   server = await startServer({
     port: 0,
     mock: process.env.CLAW_MOCK === '1',
@@ -48,6 +52,7 @@ async function boot() {
     minWidth: 900,
     minHeight: 560,
     backgroundColor: '#08080a',
+    icon: iconPath,
     frame: false,
     show: false,
     title: 'Claw',
@@ -97,6 +102,8 @@ async function boot() {
   }
 
   if (capturePath) {
+    const icon = nativeImage.createFromPath(iconPath);
+    console.log(`[claw] icon empty=${icon.isEmpty()} size=${JSON.stringify(icon.getSize())}`);
     await new Promise((resolve) => setTimeout(resolve, captureDelay));
     const image = await window.webContents.capturePage();
     await writeFile(capturePath, image.toPNG());

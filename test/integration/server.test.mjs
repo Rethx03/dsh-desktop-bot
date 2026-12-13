@@ -191,6 +191,13 @@ test('工作台静态页面可加载', async (t) => {
   assert.equal(bundle.status, 200);
   const js = await bundle.text();
   assert.match(js, /claw-messages|createStream/);
+
+  // 应用图标：favicon 由同一份 PNG 提供
+  const htmlWithIcon = await (await fetch(`${base}/`)).text();
+  assert.match(htmlWithIcon, /rel="icon" type="image\/png" href="\.\/icon\.png"/);
+  const icon = await fetch(`${base}/icon.png`);
+  assert.equal(icon.status, 200);
+  assert.equal(icon.headers.get('content-type'), 'image/png');
 });
 
 test('设置跨服务重启持久化', async (t) => {
