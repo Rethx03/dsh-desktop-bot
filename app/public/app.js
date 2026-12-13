@@ -193,6 +193,7 @@ async function refreshConversations() {
     button.type = 'button';
     button.className = `conv${conversation.id === activeConversationId ? ' is-active' : ''}`;
     button.textContent = conversation.title;
+    button.title = `工作区：${conversation.cwd}`;
     button.addEventListener('click', () => void openConversation(conversation.id));
     list.appendChild(button);
   }
@@ -404,10 +405,17 @@ function wireSettings() {
     }
     const picked = await window.clawShell.chooseDirectory();
     if (!picked) return;
-    await api('/api/settings', { method: 'PUT', body: JSON.stringify({ workspace: picked }) });
-    state.workspace = picked;
-    $('workspace-path').textContent = picked;
-    setStatus('工作区已切换，新对话生效');
+    try {
+      await api('/api/settings', { method: 'PUT', body: JSON.stringify({ workspace: picked }) });
+      state.workspace = picked;
+      $('workspace-path').textContent = picked;
+      // 已有会话和创建时的目录绑定，改工作区必须新开一个才真正生效。
+      $('settings-modal').hidden = true;
+      await newConversation();
+      setStatus('工作区已切换，并在新目录开了对话');
+    } catch (error) {
+      setStatus(`切换工作区失败：${error.message}`);
+    }
   });
   for (const button of document.querySelectorAll('[data-avatar-state]')) {
     button.addEventListener('click', () => avatar?.setState(button.dataset.avatarState));
