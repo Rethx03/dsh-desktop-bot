@@ -12,7 +12,7 @@ import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
 import { createApprovalBridge } from './approval-bridge.js';
 import { createQuestionBridge } from './question-bridge.js';
-import { buildUserContent } from './user-content.js';
+import { buildUserContent, stripAttachmentTokens } from './user-content.js';
 import { agentEntry, filePathOf, isFileTool, isSubagentTool, isTodoTool, parseTodoSteps } from './tool-events.js';
 
 export const name = 'claw-runtime';
@@ -283,7 +283,10 @@ class StdioServer {
       };
 
       agent.followup(this.modules.createUserMessage({
-        content: await buildUserContent(command, this.ctx.get('attachments')),
+        content: await buildUserContent(
+          { ...command, prompt: stripAttachmentTokens(command.prompt) },
+          this.ctx.get('attachments'),
+        ),
         source: { kind: 'user' },
       }));
       await agent.whenIdle();

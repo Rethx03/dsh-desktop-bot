@@ -9,6 +9,17 @@
 
 export const IMAGE_MEDIA_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
 
+/**
+ * 去掉 prompt 里的附件位置标记（`[[att:N]]`）。
+ * 标记只用于 UI 把文件标签排在正文里的正确位置；发给模型的正文本不该看到它。
+ */
+export function stripAttachmentTokens(text) {
+  return String(text ?? '')
+    .replace(/\[\[att:\d+\]\]/g, ' ')
+    .replace(/[ \t]{2,}/g, ' ')
+    .trim();
+}
+
 export function attachmentError(message, code) {
   return Object.assign(new Error(message), { code });
 }

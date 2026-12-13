@@ -216,30 +216,31 @@ body {
   object-fit: contain;
 }
 
-/* 用户气泡内：图片单独一行，文件（图标+名称+大小）和正文同行，与输入框排法一致 */
-.stream-inner .claw-user-line { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 6px; }
-.stream-inner .claw-att {
+/* 用户气泡内：图片单独一行；文件是嵌在正文里的行内标签（随文字一起换行） */
+.stream-inner .claw-user-body { white-space: pre-wrap; word-break: break-word; }
+.stream-inner .claw-inline-file {
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  height: 24px;
   max-width: 100%;
-  height: 26px;
-  padding: 0 8px 0 7px;
-  border: 1px solid var(--line);
+  margin: 0 2px;
+  padding: 0 8px 0 6px;
+  border: 1px solid var(--line-strong);
   border-radius: 8px;
   background: var(--elevated);
+  vertical-align: middle;
 }
-.claw-att-ico { flex: none; display: flex; color: var(--muted); }
-.claw-att-name {
-  max-width: 150px;
+.claw-inline-ico { flex: none; display: flex; color: var(--muted); }
+.claw-inline-name {
+  max-width: 180px;
   overflow: hidden;
   color: var(--value);
   font-size: 12.5px;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
-.claw-att-size { flex: none; color: var(--faint); font-size: 11px; }
-.stream-inner .claw-user-text { flex: 1 1 200px; min-width: 0; white-space: pre-wrap; word-break: break-word; }
+.claw-inline-size { flex: none; color: var(--faint); font-size: 11px; }
 
 .stream-empty { margin: auto; padding-bottom: 8vh; text-align: center; animation: pane-in 220ms ease both; }
 .stream-empty-title { margin: 0; color: var(--value); font-size: 15px; }
@@ -289,14 +290,47 @@ body {
   color: var(--text);
   font: inherit;
   line-height: 1.6;
-  resize: none;
   overflow-y: auto;
   scrollbar-width: none;
-  appearance: none;
   outline: none;
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 .composer-input::-webkit-scrollbar { display: none; }
-.composer-input::placeholder { color: var(--faint); }
+.composer-input:empty::before { content: attr(data-placeholder); color: var(--faint); pointer-events: none; }
+
+/* 输入区里的文件：嵌在正文中（和文字同一行，可随光标位置插入） */
+.composer-inline-file {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  max-width: 100%;
+  margin: 0 1px;
+  padding: 0 3px 0 6px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--elevated);
+  vertical-align: middle;
+}
+.composer-inline-file .att-ico { color: var(--muted); }
+.composer-inline-file .att-name {
+  max-width: 150px;
+  overflow: hidden;
+  color: var(--value);
+  font-size: 12.5px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.composer-inline-file .att-x {
+  position: static;
+  width: 18px;
+  height: 18px;
+  border: 0;
+  background: transparent;
+  color: var(--faint);
+}
+.composer-inline-file .att-x:hover { background: var(--fill-strong); color: var(--text); }
 
 .composer-send {
   flex: none;

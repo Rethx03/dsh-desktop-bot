@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { partitionAttachments } from '../../src/ui/text-renderer.js';
+import { partitionAttachments, splitPromptSegments } from '../../src/ui/text-renderer.js';
 
 test('图片与文件分开：图片一行、文件跟正文同行', () => {
   const { images, files } = partitionAttachments([
@@ -16,4 +16,19 @@ test('空 / 非数组 / 未知类型都不会炸', () => {
   assert.deepEqual(partitionAttachments(undefined), { images: [], files: [] });
   assert.deepEqual(partitionAttachments(null), { images: [], files: [] });
   assert.deepEqual(partitionAttachments([{ kind: 'video', name: 'x.mp4' }]), { images: [], files: [] });
+});
+
+test('位置标记：文件按 [[att:N]] 嵌在文本中间', () => {
+  const segments = splitPromptSegments('文件[[att:0]]明白了吗');
+  assert.deepEqual(segments, [
+    { type: 'text', text: '文件' },
+    { type: 'file', index: 0 },
+    { type: 'text', text: '明白了吗' },
+  ]);
+});
+
+test('没有标记时就是一段纯文本', () => {
+  assert.deepEqual(splitPromptSegments('你好'), [{ type: 'text', text: '你好' }]);
+  assert.deepEqual(splitPromptSegments(''), []);
+  assert.deepEqual(splitPromptSegments(undefined), []);
 });

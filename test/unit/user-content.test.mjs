@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { buildUserContent } from '../../runtime/user-content.js';
+import { buildUserContent, stripAttachmentTokens } from '../../runtime/user-content.js';
 
 function fakeService() {
   const calls = [];
@@ -72,4 +72,10 @@ test('缺服务 / 未知类型 / 不支持的图片格式都要明确报错', as
     buildUserContent({ prompt: 'x', attachments: [{ kind: 'image', mediaType: 'image/tiff', data: PNG_BASE64 }] }, service),
     (error) => error.code === 'CLAW_ATTACHMENT_MEDIA_TYPE',
   );
+});
+
+test('发给模型前剥掉 [[att:N]] 位置标记', () => {
+  assert.equal(stripAttachmentTokens('文件[[att:0]]明白了吗'), '文件 明白了吗');
+  assert.equal(stripAttachmentTokens('[[att:0]] [[att:1]]'), '');
+  assert.equal(stripAttachmentTokens('没有标记'), '没有标记');
 });

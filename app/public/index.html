@@ -77,8 +77,16 @@
               </div>
             </div>
             <div class="composer-field">
-              <div class="composer-refs" id="composer-refs" hidden></div>
-              <textarea class="composer-input" id="input" rows="1" placeholder="说点什么…"></textarea>
+              <div
+                class="composer-input"
+                id="input"
+                contenteditable="true"
+                role="textbox"
+                aria-multiline="true"
+                aria-label="输入消息"
+                data-placeholder="说点什么…"
+                spellcheck="false"
+              ></div>
             </div>
             <button class="composer-send" type="submit" id="send" aria-label="发送" disabled>
               <svg class="ico ico--send" width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 13V3M4 7l4-4 4 4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>

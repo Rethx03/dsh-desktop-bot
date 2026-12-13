@@ -818,45 +818,15 @@ function syncSettingsControls() {
   $('account-status').textContent = state.mock ? '模拟运行时' : state.settings.model ? '已登录' : '未配置';
 }
 
-/* ---------------- 输入框 ---------------- */
-
-function syncSendState() {
-  $('send').disabled = activeTurn ? stopping : $('input').value.trim() === '' && pendingAttachments.length === 0;
-}
-
-/** 运行中：发送键换成「停止」，输入框只读（保留焦点，轮次结束后可以直接接着打字）。 */
-function setRunning(running) {
-  activeTurn = running;
-  stopping = false;
-  if (running) setAttachMenu(false);
-  const input = $('input');
-  input.readOnly = running;
-  input.placeholder = running ? '正在回复…' : '说点什么…';
-  $('composer').dataset.running = String(running);
-  $('composer').dataset.stopping = 'false';
-  $('send').setAttribute('aria-label', running ? '停止' : '发送');
-  syncSendState();
-}
-
-/** 随内容长高；最高 5 行，再往上内部滚动。 */
-function autoGrow() {
-  const input = $('input');
-  const style = getComputedStyle(input);
-  const lineHeight = parseFloat(style.lineHeight) || 20.8;
-  const padding = (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0);
-  // +2px：避免第 5 行被行高取整裁掉半像素。
-  const max = Math.ceil(lineHeight * 5 + padding) + 2;
-  input.style.height = 'auto';
-  input.style.height = `${Math.min(input.scrollHeight, max)}px`;
-  input.style.overflowY = input.scrollHeight > max ? 'auto' : 'hidden';
-}
-
-/* ---------------- 附件 ---------------- */
+/* ---------------- 输入框（contenteditable，文件标签可嵌在文字中） ---------------- */
 
 const FILE_ICON =
   '<svg width="15" height="15" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" fill="none"/><path d="M14 3v5h5" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" fill="none"/></svg>';
 const X_ICON =
   '<svg width="9" height="9" viewBox="0 0 10 10" aria-hidden="true"><path d="m2.4 2.4 5.2 5.2M7.6 2.4 2.4 7.6" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" fill="none"/></svg>';
+
+/** 已插入输入区（正文中间）的文件标签：id → {file,name,size} */
+const fileChips = new Map();
 
 function formatBytes(bytes) {
   if (bytes < 1024) return `${bytes} B`;
@@ -878,21 +848,120 @@ function readBase64(file) {
   });
 }
 
+/** 输入区里的文件标签，按 DOM 顺序（就是它们在正文里的顺序）。 */
+function inlineFiles() {
+  return [...$('input').querySelectorAll('.composer-inline-file')]
+    .map((node) => fileChips.get(node.dataset.fileId))
+    .filter(Boolean);
+}
+
+function composerIsEmpty() {
+  return $('input').textContent.trim() === '' && $('input').querySelector('.composer-inline-file') === null;
+}
+
+function syncSendState() {
+  $('send').disabled = activeTurn
+    ? stopping
+    : composerIsEmpty() && pendingAttachments.length === 0;
+}
+
+/** 运行中：发送键换成「停止」，输入区只读（保留焦点，轮次结束后可以直接接着打字）。 */
+function setRunning(running) {
+  activeTurn = running;
+  stopping = false;
+  if (running) setAttachMenu(false);
+  const input = $('input');
+  input.contentEditable = running ? 'false' : 'true';
+  input.setAttribute('data-placeholder', running ? '正在回复…' : '说点什么…');
+  $('composer').dataset.running = String(running);
+  $('composer').dataset.stopping = 'false';
+  $('send').setAttribute('aria-label', running ? '停止' : '发送');
+  syncSendState();
+}
+
+/** 随内容长高；最高 5 行，再往上内部滚动。 */
+function autoGrow() {
+  const input = $('input');
+  const style = getComputedStyle(input);
+  const lineHeight = parseFloat(style.lineHeight) || 20.8;
+  const padding = (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0);
+  // +2px：避免第 5 行被行高取整裁掉半像素。
+  const max = Math.ceil(lineHeight * 5 + padding) + 2;
+  input.style.height = 'auto';
+  input.style.height = `${Math.min(input.scrollHeight, max)}px`;
+  input.style.overflowY = input.scrollHeight > max ? 'auto' : 'hidden';
+}
+
+function createFileChip(entry) {
+  const chip = document.createElement('span');
+  chip.className = 'composer-inline-file';
+  chip.contentEditable = 'false';
+  chip.dataset.fileId = entry.id;
+  chip.innerHTML = `<span class="att-ico">${FILE_ICON}</span><span class="att-name"></span><span class="att-size"></span><button type="button" class="att-x" aria-label="移除"></button>`;
+  chip.querySelector('.att-name').textContent = entry.name;
+  chip.querySelector('.att-size').textContent = formatBytes(entry.size);
+  const remove = chip.querySelector('.att-x');
+  remove.innerHTML = X_ICON;
+  remove.addEventListener('click', (event) => {
+    event.stopPropagation();
+    fileChips.delete(entry.id);
+    chip.remove();
+    syncSendState();
+    autoGrow();
+    $('input').focus();
+  });
+  return chip;
+}
+
+/** 插到光标处（没有光标就追加到末尾）；后面补一个空格，方便接着打字。 */
+function insertInlineFile(entry) {
+  const chip = createFileChip(entry);
+  const input = $('input');
+  input.focus();
+  const selection = window.getSelection();
+  const inInput = selection && selection.rangeCount > 0 && input.contains(selection.anchorNode);
+  if (!inInput) {
+    input.appendChild(chip);
+    input.appendChild(document.createTextNode(' '));
+    syncSendState();
+    autoGrow();
+    return;
+  }
+  const range = selection.getRangeAt(0);
+  range.deleteContents();
+  range.insertNode(chip);
+  const space = document.createTextNode(' ');
+  chip.after(space);
+  range.setStartAfter(space);
+  range.collapse(true);
+  selection.removeAllRanges();
+  selection.addRange(range);
+  syncSendState();
+  autoGrow();
+}
+
 function addFiles(fileList) {
   for (const file of fileList) {
     if (file.size > MAX_ATTACH_BYTES) {
       notify(`「${file.name}」超过 8MB，已跳过`, { tone: 'warn' });
       continue;
     }
-    const kind = IMAGE_TYPES.has(file.type) ? 'image' : 'file';
-    pendingAttachments.push({
-      id: `att-${++attachSeq}`,
-      kind,
-      name: file.name || (kind === 'image' ? '图片' : '附件'),
-      size: file.size,
-      file,
-      url: kind === 'image' ? URL.createObjectURL(file) : '',
-    });
+    if (IMAGE_TYPES.has(file.type)) {
+      pendingAttachments.push({
+        id: `att-${++attachSeq}`,
+        kind: 'image',
+        name: file.name || '图片',
+        size: file.size,
+        file,
+        url: URL.createObjectURL(file),
+      });
+      continue;
+    }
+    // 非图片文件：嵌进正文（光标位置），不是单独一行
+    const id = `file-${++attachSeq}`;
+    const entry = { id, file, name: file.name || '附件', size: file.size };
+    fileChips.set(id, entry);
+    insertInlineFile(entry);
   }
   renderAttachments();
   syncSendState();
@@ -911,6 +980,8 @@ function removeAttachment(id) {
 function clearAttachments() {
   for (const item of pendingAttachments) if (item.url) URL.revokeObjectURL(item.url);
   pendingAttachments = [];
+  for (const chip of $('input').querySelectorAll('.composer-inline-file')) chip.remove();
+  fileChips.clear();
   renderAttachments();
   syncSendState();
   autoGrow();
@@ -918,57 +989,64 @@ function clearAttachments() {
 
 function renderAttachments() {
   const images = $('composer-atts');
-  const refs = $('composer-refs');
   images.textContent = '';
-  refs.textContent = '';
-  let imageCount = 0;
-  let fileCount = 0;
   for (const item of pendingAttachments) {
-    if (item.kind === 'image') {
-      imageCount += 1;
-      const chip = document.createElement('div');
-      chip.className = 'att att--image';
-      const img = document.createElement('img');
-      img.src = item.url;
-      img.alt = item.name;
-      chip.appendChild(img);
-      const remove = document.createElement('button');
-      remove.type = 'button';
-      remove.className = 'att-x';
-      remove.setAttribute('aria-label', `移除 ${item.name}`);
-      remove.innerHTML = X_ICON;
-      remove.addEventListener('click', () => removeAttachment(item.id));
-      chip.appendChild(remove);
-      images.appendChild(chip);
-      continue;
-    }
-
-    // 文件：和文本同一区域的内联引用（原型 .ref）
-    fileCount += 1;
-    const ref = document.createElement('span');
-    ref.className = 'ref';
-    const icon = document.createElement('span');
-    icon.className = 'att-ico';
-    icon.innerHTML = FILE_ICON;
-    const name = document.createElement('span');
-    name.className = 'ref-name';
-    name.textContent = item.name;
+    const chip = document.createElement('div');
+    chip.className = 'att att--image';
+    const img = document.createElement('img');
+    img.src = item.url;
+    img.alt = item.name;
+    chip.appendChild(img);
     const remove = document.createElement('button');
     remove.type = 'button';
-    remove.className = 'ref-x';
+    remove.className = 'att-x';
     remove.setAttribute('aria-label', `移除 ${item.name}`);
     remove.innerHTML = X_ICON;
     remove.addEventListener('click', () => removeAttachment(item.id));
-    ref.append(icon, name, remove);
-    refs.appendChild(ref);
+    chip.appendChild(remove);
+    images.appendChild(chip);
   }
-  images.hidden = imageCount === 0;
-  refs.hidden = fileCount === 0;
+  images.hidden = pendingAttachments.length === 0;
 }
 
+/** 抽取输入区内容：文本原样，文件标签变成位置标记 [[att:N]]（N 是文件在附件数组里的下标）。 */
+function extractPrompt() {
+  const files = inlineFiles();
+  const indexById = new Map(files.map((entry, index) => [entry.id, index]));
+  const walk = (node) => {
+    let out = '';
+    for (const child of node.childNodes) {
+      if (child.nodeType === Node.TEXT_NODE) {
+        out += child.textContent;
+        continue;
+      }
+      if (child.nodeName === 'BR') {
+        out += '\n';
+        continue;
+      }
+      if (child.nodeType !== Node.ELEMENT_NODE) continue;
+      if (child.classList.contains('composer-inline-file')) {
+        const index = indexById.get(child.dataset.fileId);
+        out += `[[att:${index ?? 0}]]`;
+        continue;
+      }
+      out += walk(child);
+    }
+    return out;
+  };
+  return walk($('input'));
+}
+
+/** 附件数组：文件按正文顺序在前，图片在后（token 下标就是文件下标）。 */
 async function attachmentsPayload() {
+  const files = inlineFiles();
+  const images = pendingAttachments;
+  const items = [
+    ...files.map((entry) => ({ kind: 'file', name: entry.name, file: entry.file })),
+    ...images.map((item) => ({ kind: 'image', name: item.name, file: item.file })),
+  ];
   return Promise.all(
-    pendingAttachments.map(async (item) => ({
+    items.map(async (item) => ({
       kind: item.kind,
       name: item.name,
       mediaType: item.file.type,
@@ -1024,9 +1102,16 @@ function wireAttach() {
   });
   $('input').addEventListener('paste', (event) => {
     const files = [...(event.clipboardData?.files ?? [])];
-    if (files.length === 0) return;
+    if (files.length > 0) {
+      event.preventDefault();
+      addFiles(files);
+      return;
+    }
+    // 粘贴纯文本：不要带 HTML 样式进来
+    const text = event.clipboardData?.getData('text/plain') ?? '';
+    if (text === '') return;
     event.preventDefault();
-    addFiles(files);
+    document.execCommand('insertText', false, text);
   });
 }
 
@@ -1098,10 +1183,11 @@ async function boot() {
       void stop();
       return;
     }
-    const text = $('input').value.trim();
-    const hasAttachments = pendingAttachments.length > 0;
+    const text = extractPrompt().trim();
+    const hasFiles = inlineFiles().length > 0;
+    const hasAttachments = hasFiles || pendingAttachments.length > 0;
     if (!text && !hasAttachments) return;
-    $('input').value = '';
+    $('input').textContent = '';
     autoGrow();
     setRunning(true);
     setAttachMenu(false);

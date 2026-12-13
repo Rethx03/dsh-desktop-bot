@@ -69,6 +69,20 @@ test('用户消息的附件显示在气泡内（atts：图片缩略图 + 文件�
   assert.equal(snapshot.filter((m) => m.kind === 'image').length, 0);
 });
 
+test('用户消息保留文件在正文中的位置标记', () => {
+  const { model } = run([
+    {
+      kind: 'turn.started',
+      turnId: 't1',
+      prompt: '文件[[att:0]]明白了吗',
+      attachments: [{ kind: 'file', name: '架构对照-v0.1.md', size: 2048 }],
+    },
+  ]);
+  const user = model.snapshot().find((m) => m.kind === 'text' && m.role === 'user');
+  assert.equal(user.text, '文件[[att:0]]明白了吗');
+  assert.deepEqual(user.atts, [{ kind: 'file', name: '架构对照-v0.1.md', size: '2.0 KB' }]);
+});
+
 test('工具调用：开始与结束更新同一条', () => {
   const { model } = run([
     { kind: 'turn.started', turnId: 't1', prompt: '写文件' },
