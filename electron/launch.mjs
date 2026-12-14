@@ -17,7 +17,15 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const env = { ...process.env };
 delete env.ELECTRON_RUN_AS_NODE;
 
-const child = spawn(electronBinary, [path.join(here, 'main.cjs')], {
+// 测试/隔离运行时，让 Chromium 从进程启动之初就使用隔离的 userData，
+// 而不是等主进程 app.setPath 之后才切走。
+const args = [];
+if (env.CLAW_UI_DATA) {
+  args.push(`--user-data-dir=${path.join(path.resolve(env.CLAW_UI_DATA), '.electron-user-data')}`);
+}
+args.push(path.join(here, 'main.cjs'));
+
+const child = spawn(electronBinary, args, {
   env,
   stdio: 'inherit',
   windowsHide: false,

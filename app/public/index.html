@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>Claw</title>
+<title>DSH Desktop Bot</title>
 <link rel="icon" type="image/png" href="./icon.png" />
 <link rel="stylesheet" href="./bundle.css" />
 <link rel="stylesheet" href="./styles.css" />
@@ -11,7 +11,6 @@
 <body>
 <div class="app" id="app" data-theme="dark">
   <header class="titlebar">
-    <span class="titlebar-title" id="topbar-title">新对话</span>
     <div class="window-controls" id="window-controls" hidden>
       <button class="win-btn" type="button" data-win="minimize" aria-label="最小化">
         <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M2 5h6" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" fill="none"/></svg>
@@ -27,12 +26,7 @@
 
   <div class="workspace">
     <aside class="rail">
-      <div class="avatar" id="avatar" aria-label="Claw"></div>
-      <button class="btn btn--primary rail-new" id="new-chat" type="button">
-        <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3.25v9.5M3.25 8h9.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" fill="none"/></svg>
-        新对话
-      </button>
-      <div class="conv-list" id="conv-list" role="list"></div>
+      <div class="avatar" id="avatar" aria-label="DSH Desktop Bot"></div>
       <div class="rail-foot">
         <button class="rail-item" id="open-settings" type="button">
           <svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M2.5 5h3.2M9.3 5h4.2M2.5 11h4.2M10.8 11h2.7"/><circle cx="7.5" cy="5" r="1.7"/><circle cx="8.75" cy="11" r="1.7"/></svg>
@@ -100,144 +94,286 @@
       </div>
     </main>
   </div>
+
+  <section class="setup-screen" id="setup-screen" hidden>
+    <div class="setup-card">
+      <div class="setup-scroll">
+      <header class="setup-head">
+        <div class="setup-brand">
+          <span class="setup-eyebrow">首次启动 · 初始化</span>
+          <h1>DSH Desktop Bot</h1>
+          <p class="setup-lead">先确认 DeepSeek Harness 的安装位置和工作区。这里设置的配置之后都可以在「设置 → 关于 → 重新运行初始化」中修改。</p>
+        </div>
+      </header>
+
+      <section class="setup-section">
+        <div class="setup-section-head">
+          <span class="setup-num">1</span>
+          <div>
+            <h2>DSH 运行环境</h2>
+            <p>自动检测或手动指定 DeepSeek Harness 的安装目录，并选择装好 DSH Desktop Bot runtime 的 profile。</p>
+          </div>
+        </div>
+        <label class="setup-field">
+          <span class="setup-label">DSH 安装目录</span>
+          <div class="setup-input-row">
+            <input id="setup-dsh-root" type="text" autocomplete="off" spellcheck="false" placeholder="包含 DeepSeek Harness.exe 的目录" aria-label="DSH 安装目录" />
+            <button class="btn btn--secondary" id="setup-dsh-browse" type="button">浏览…</button>
+          </div>
+          <span class="setup-status" id="setup-detect-status">正在检测 DSH…</span>
+        </label>
+        <div class="setup-inline-actions">
+          <button class="btn btn--secondary btn--compact" id="setup-detect" type="button">重新自动检测</button>
+          <span class="setup-hint">会检查常见安装位置；也可以直接粘贴 exe 文件路径。</span>
+        </div>
+        <label class="setup-field">
+          <span class="setup-label">DSH Profile</span>
+          <div class="setup-input-row">
+            <input id="setup-profile" type="text" list="setup-profile-list" autocomplete="off" spellcheck="false" placeholder="clawdev" aria-label="DSH Profile" />
+            <datalist id="setup-profile-list"></datalist>
+            <button class="btn btn--secondary" id="setup-probe" type="button">检测并读取模型</button>
+          </div>
+          <span class="setup-status" id="setup-probe-status">会校验 profile 并启动 DSH 读取可用模型；不检测也可以直接完成初始化，由程序自动选择模型。</span>
+        </label>
+      </section>
+
+      <section class="setup-section">
+        <div class="setup-section-head">
+          <span class="setup-num">2</span>
+          <div>
+            <h2>工作区</h2>
+            <p>Agent 读写文件的默认目录，默认是用户主目录下的 <code>.dsh-desktop-bot-worker</code>，可以在这里改成任意空目录或已有目录。</p>
+          </div>
+        </div>
+        <label class="setup-field">
+          <span class="setup-label">工作区目录</span>
+          <div class="setup-input-row">
+            <input id="setup-workspace" type="text" autocomplete="off" spellcheck="false" placeholder="工作区目录" aria-label="工作区目录" />
+            <button class="btn btn--secondary" id="setup-workspace-browse" type="button">浏览…</button>
+          </div>
+          <span class="setup-hint">默认：用户主目录/<code>.dsh-desktop-bot-worker</code>。初始化后仍可在「设置 → 权限 → 工作区」中修改；修改工作区只影响之后新建的对话。</span>
+        </label>
+      </section>
+
+      <section class="setup-section">
+        <div class="setup-section-head">
+          <span class="setup-num">3</span>
+          <div>
+            <h2>模型与偏好</h2>
+            <p>这些是默认值，之后都可以在设置里修改。</p>
+          </div>
+        </div>
+        <label class="setup-field">
+          <span class="setup-label">默认模型</span>
+          <select class="setup-select" id="setup-model" disabled aria-label="默认模型">
+            <option value="">请先检测并读取模型</option>
+          </select>
+          <span class="setup-status" id="setup-model-status">检测成功后会列出可用模型；保留「自动选择」则由程序优先选择 deepseek-flash。</span>
+        </label>
+        <div class="setup-grid">
+          <fieldset class="setup-fieldset">
+            <legend>权限模式</legend>
+            <div class="seg" role="radiogroup" aria-label="权限模式" id="setup-permission-seg">
+              <button type="button" class="seg-item" role="radio" aria-checked="false" data-permission="never">自动执行</button>
+              <button type="button" class="seg-item" role="radio" aria-checked="true" data-permission="ask">每次确认</button>
+            </div>
+          </fieldset>
+          <fieldset class="setup-fieldset">
+            <legend>主题</legend>
+            <div class="seg" role="radiogroup" aria-label="主题" id="setup-theme-seg">
+              <button type="button" class="seg-item" role="radio" aria-checked="true" data-theme="dark">深色</button>
+              <button type="button" class="seg-item" role="radio" aria-checked="false" data-theme="light">浅色</button>
+            </div>
+          </fieldset>
+        </div>
+        <label class="setup-check">
+          <input type="checkbox" id="setup-self-feedback" checked />
+          <span>开启自发反馈：每轮结束后让模型做一个后台小动作</span>
+        </label>
+      </section>
+      </div>
+
+      <footer class="setup-foot">
+        <div class="setup-data-note">
+          <span class="setup-label">系统数据目录</span>
+          <span class="setup-path" id="setup-data-dir">—</span>
+        </div>
+        <button class="btn btn--primary" id="setup-complete" type="button">完成初始化</button>
+      </footer>
+      <p class="setup-error" id="setup-error" role="alert" hidden></p>
+    </div>
+  </section>
 </div>
 
-<!-- 设置：整窗布局，与主窗口同一套标题栏（46px 标题栏 + 196px 侧栏 + 内容区） -->
-<div class="settings-view" id="settings-modal" hidden>
-  <header class="titlebar settings-titlebar">
-    <span class="window-title">设置</span>
-    <button class="window-close" id="close-settings" type="button" aria-label="关闭设置">
-      <svg width="10" height="10" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.75 2.75 9.25 9.25M9.25 2.75 2.75 9.25" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" fill="none"/></svg>
-    </button>
-  </header>
+<!-- 设置：弹框，浮在工作区之上（点遮罩空白处或按 Esc 关闭） -->
+<div class="settings-modal" id="settings-modal" hidden>
+  <div class="settings-dialog" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+    <header class="settings-head">
+      <span class="window-title" id="settings-title">设置</span>
+      <button class="window-close" id="close-settings" type="button" aria-label="关闭设置">
+        <svg width="10" height="10" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.75 2.75 9.25 9.25M9.25 2.75 2.75 9.25" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" fill="none"/></svg>
+      </button>
+    </header>
 
-  <div class="settings-workspace">
-    <aside class="settings-sidebar">
-      <div class="nav-items">
-        <button type="button" class="nav-item" data-pane="appearance">形象</button>
-        <button type="button" class="nav-item" data-pane="general">常规</button>
-        <button type="button" class="nav-item" data-pane="connection">连接</button>
-        <button type="button" class="nav-item" data-pane="permissions">权限</button>
-      </div>
-      <div class="nav-foot">
-        <button type="button" class="nav-item" data-pane="about">关于</button>
-      </div>
-    </aside>
-
-    <main class="settings-content">
-      <section class="pane" data-pane="appearance" hidden>
-        <h1 class="pane-title">形象</h1>
-        <div class="card">
-          <div class="row">
-            <div class="row-text">
-              <span class="row-label">预设</span>
-              <p class="row-hint">形象只影响渲染，不进入执行链路</p>
-            </div>
-            <div class="row-control">
-              <div class="preset-grid" id="preset-grid"></div>
-            </div>
-          </div>
+    <div class="settings-workspace">
+      <aside class="settings-sidebar">
+        <div class="nav-items">
+          <button type="button" class="nav-item" data-pane="appearance">形象</button>
+          <button type="button" class="nav-item" data-pane="general">常规</button>
+          <button type="button" class="nav-item" data-pane="connection">连接</button>
+          <button type="button" class="nav-item" data-pane="permissions">权限</button>
         </div>
-      </section>
+        <div class="nav-foot">
+          <button type="button" class="nav-item" data-pane="about">关于</button>
+        </div>
+      </aside>
 
-      <section class="pane" data-pane="general" hidden>
-        <h1 class="pane-title">常规</h1>
-        <div class="card">
-          <div class="row">
-            <div class="row-text"><span class="row-label">主题</span></div>
-            <div class="row-control">
-              <div class="seg" role="radiogroup" aria-label="主题" id="theme-seg">
-                <button type="button" class="seg-item" role="radio" aria-checked="true" data-theme="dark">深色</button>
-                <button type="button" class="seg-item" role="radio" aria-checked="false" data-theme="light">浅色</button>
+      <main class="settings-content">
+        <section class="pane" data-pane="appearance" hidden>
+          <h1 class="pane-title">形象</h1>
+          <div class="card">
+            <div class="avatar-picker">
+              <div class="avatar-current">
+                <div class="avatar-stage" id="avatar-preview"></div>
+              </div>
+              <div class="avatar-options">
+                <div class="avatar-group">
+                  <span class="row-label">形状</span>
+                  <div class="shape-grid" id="shape-grid" role="radiogroup" aria-label="形状"></div>
+                </div>
+                <div class="avatar-group">
+                  <span class="row-label">颜色</span>
+                  <div class="color-grid" id="color-grid" role="radiogroup" aria-label="颜色"></div>
+                </div>
               </div>
             </div>
           </div>
-          <div class="row">
-            <div class="row-text">
-              <span class="row-label">自发反馈</span>
-              <p class="row-hint">回复结束后做一个小动作</p>
-            </div>
-            <div class="row-control">
-              <button class="switch" id="self-feedback" type="button" role="switch" aria-checked="true"><span class="switch-knob"></span></button>
-            </div>
-          </div>
-        </div>
-      </section>
+        </section>
 
-      <section class="pane" data-pane="connection" hidden>
-        <h1 class="pane-title">连接</h1>
-        <div class="card">
-          <div class="row">
-            <div class="row-text">
-              <span class="row-label">账号</span>
-              <p class="row-hint">由 DeepSeek Harness 管理</p>
+        <section class="pane" data-pane="general" hidden>
+          <h1 class="pane-title">常规</h1>
+          <div class="card">
+            <div class="row">
+              <div class="row-text"><span class="row-label">主题</span></div>
+              <div class="row-control">
+                <div class="seg" role="radiogroup" aria-label="主题" id="theme-seg">
+                  <button type="button" class="seg-item" role="radio" aria-checked="true" data-theme="dark">深色</button>
+                  <button type="button" class="seg-item" role="radio" aria-checked="false" data-theme="light">浅色</button>
+                </div>
+              </div>
             </div>
-            <div class="row-control"><span class="row-value" id="account-status">已登录</span></div>
-          </div>
-          <div class="row">
-            <div class="row-text"><span class="row-label">模型</span></div>
-            <div class="row-control">
-              <button class="select" id="model-select" type="button" role="combobox" aria-haspopup="listbox" aria-expanded="false" aria-controls="model-menu" aria-label="模型" disabled>
-                <span class="select-value">加载中…</span>
-                <svg class="select-chev" width="10" height="10" viewBox="0 0 12 12" aria-hidden="true"><path d="M3.25 4.75 6 7.5l2.75-2.75" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
-              </button>
-            </div>
-          </div>
-          <div class="row">
-            <div class="row-text">
-              <span class="row-label">检查连接</span>
-              <p class="row-hint">读取模型目录，不消耗额度</p>
-            </div>
-            <div class="row-control">
-              <span class="row-value" id="check-result">未检查</span>
-              <button class="btn btn--secondary btn--compact" id="check-connection" type="button">检查</button>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <section class="pane" data-pane="permissions" hidden>
-        <h1 class="pane-title">权限</h1>
-        <div class="card">
-          <div class="row">
-            <div class="row-text">
-              <span class="row-label">权限模式</span>
-              <p class="row-hint">自动执行不打断；每次确认会在工具执行前询问</p>
-            </div>
-            <div class="row-control">
-              <div class="seg" role="radiogroup" aria-label="权限模式" id="permission-seg">
-                <button type="button" class="seg-item" role="radio" aria-checked="false" data-permission="never">自动执行</button>
-                <button type="button" class="seg-item" role="radio" aria-checked="true" data-permission="ask">每次确认</button>
+            <div class="row">
+              <div class="row-text">
+                <span class="row-label">自发反馈</span>
+                <p class="row-hint">回复结束后做一个小动作</p>
+              </div>
+              <div class="row-control">
+                <button class="switch" id="self-feedback" type="button" role="switch" aria-checked="true"><span class="switch-knob"></span></button>
               </div>
             </div>
           </div>
-          <div class="row">
-            <div class="row-text">
-              <span class="row-label">工作区</span>
-              <p class="row-hint">已有对话沿用创建时的目录；切换后会自动新开一个</p>
-            </div>
-            <div class="row-control">
-              <span class="row-value" id="workspace-path">—</span>
-              <button class="btn btn--secondary btn--compact" id="workspace-change" type="button">更改</button>
-            </div>
-          </div>
-        </div>
-      </section>
+        </section>
 
-      <section class="pane" data-pane="about" hidden>
-        <h1 class="pane-title">关于</h1>
-        <div class="card">
-          <div class="row">
-            <div class="row-text"><span class="row-label">版本</span></div>
-            <div class="row-control"><span class="row-value" id="about-version">—</span></div>
+        <section class="pane" data-pane="connection" hidden>
+          <h1 class="pane-title">连接</h1>
+          <div class="card">
+            <div class="row">
+              <div class="row-text">
+                <span class="row-label">账号</span>
+                <p class="row-hint">由 DeepSeek Harness 管理</p>
+              </div>
+              <div class="row-control"><span class="row-value" id="account-status">已登录</span></div>
+            </div>
+            <div class="row">
+              <div class="row-text"><span class="row-label">模型</span></div>
+              <div class="row-control">
+                <button class="select" id="model-select" type="button" role="combobox" aria-haspopup="listbox" aria-expanded="false" aria-controls="model-menu" aria-label="模型" disabled>
+                  <span class="select-value">加载中…</span>
+                  <svg class="select-chev" width="10" height="10" viewBox="0 0 12 12" aria-hidden="true"><path d="M3.25 4.75 6 7.5l2.75-2.75" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                </button>
+              </div>
+            </div>
+            <div class="row">
+              <div class="row-text">
+                <span class="row-label">检查连接</span>
+                <p class="row-hint">读取模型目录，不消耗额度</p>
+              </div>
+              <div class="row-control">
+                <span class="row-value" id="check-result">未检查</span>
+                <button class="btn btn--secondary btn--compact" id="check-connection" type="button">检查</button>
+              </div>
+            </div>
           </div>
-          <div class="row">
-            <div class="row-text"><span class="row-label">运行时</span></div>
-            <div class="row-control"><span class="row-value" id="about-runtime">—</span></div>
+        </section>
+
+        <section class="pane" data-pane="permissions" hidden>
+          <h1 class="pane-title">权限</h1>
+          <div class="card">
+            <div class="row">
+              <div class="row-text">
+                <span class="row-label">权限模式</span>
+                <p class="row-hint">自动执行不打断；每次确认会在工具执行前询问</p>
+              </div>
+              <div class="row-control">
+                <div class="seg" role="radiogroup" aria-label="权限模式" id="permission-seg">
+                  <button type="button" class="seg-item" role="radio" aria-checked="false" data-permission="never">自动执行</button>
+                  <button type="button" class="seg-item" role="radio" aria-checked="true" data-permission="ask">每次确认</button>
+                </div>
+              </div>
+            </div>
+            <div class="row">
+              <div class="row-text">
+                <span class="row-label">工作区</span>
+                <p class="row-hint">已有对话沿用创建时的目录；切换后会自动新开一个</p>
+              </div>
+              <div class="row-control">
+                <span class="row-value" id="workspace-path">—</span>
+                <button class="btn btn--secondary btn--compact" id="workspace-change" type="button">更改</button>
+              </div>
+            </div>
           </div>
-        </div>
-      </section>
-    </main>
+        </section>
+
+        <section class="pane" data-pane="about" hidden>
+          <h1 class="pane-title">关于</h1>
+          <div class="card">
+            <div class="row">
+              <div class="row-text"><span class="row-label">应用</span></div>
+              <div class="row-control"><span class="row-value">DSH Desktop Bot</span></div>
+            </div>
+            <div class="row">
+              <div class="row-text"><span class="row-label">版本</span></div>
+              <div class="row-control"><span class="row-value" id="about-version">—</span></div>
+            </div>
+            <div class="row">
+              <div class="row-text"><span class="row-label">运行时</span></div>
+              <div class="row-control"><span class="row-value" id="about-runtime">—</span></div>
+            </div>
+            <div class="row">
+              <div class="row-text"><span class="row-label">DSH 入口</span></div>
+              <div class="row-control"><span class="row-value row-value--path" id="about-dsh-root">—</span></div>
+            </div>
+            <div class="row">
+              <div class="row-text"><span class="row-label">Profile</span></div>
+              <div class="row-control"><span class="row-value" id="about-dsh-profile">—</span></div>
+            </div>
+            <div class="row">
+              <div class="row-text"><span class="row-label">数据目录</span></div>
+              <div class="row-control"><span class="row-value row-value--path" id="about-data-dir">—</span></div>
+            </div>
+            <div class="row">
+              <div class="row-text">
+                <span class="row-label">重新运行初始化</span>
+                <p class="row-hint">重新检测 DSH 入口、profile、工作区和默认配置；不会删除历史对话与记忆。</p>
+              </div>
+              <div class="row-control">
+                <button class="btn btn--secondary btn--compact" id="rerun-setup" type="button">重新配置</button>
+              </div>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
   </div>
 </div>
 

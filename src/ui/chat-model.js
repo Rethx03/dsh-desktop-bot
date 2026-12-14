@@ -80,7 +80,8 @@ export class ChatModel {
         const actions = [];
         if (!this.#openThinking) {
           // 不写 label：组件按 done 自己切换「正在思考 / 已思考」。
-          const message = { id: nextId('think'), kind: 'thinking', text: '', done: false };
+          // open 只给回放用：正在思考的块默认展开，结束后收起。
+          const message = { id: nextId('think'), kind: 'thinking', text: '', done: false, open: true };
           this.#messages.push(message);
           this.#openThinking = message.id;
           actions.push({ op: 'append', message });
@@ -325,7 +326,7 @@ export class ChatModel {
 
   #finishMessage(id) {
     const message = this.#messages.find((item) => item.id === id);
-    if (message && message.kind === 'thinking') message.done = true;
+    if (message && message.kind === 'thinking') Object.assign(message, { done: true, open: false });
   }
 
   #closeOpen() {

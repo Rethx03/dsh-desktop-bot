@@ -35,7 +35,7 @@
 - 全量 **104/104**；新增两条 server 集成：
   - 工作区默认在仓库外 + 可通过 `PUT` 切换且新对话使用新目录；
   - 仓库内旧会话执行被 409 拒绝。
-- 实测：`state.workspace = C:\Users\REDACTED_USER\ClawWorkspace`；旧会话 `POST /api/turn` 返回 409。
+- 实测：`state.workspace = C:\Users\<user>\ClawWorkspace`；旧会话 `POST /api/turn` 返回 409。
 
 ## 6. 遗留
 

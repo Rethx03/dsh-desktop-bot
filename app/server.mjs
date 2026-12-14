@@ -1,5 +1,5 @@
 /**
- * Claw 本地服务：静态页面 + JSON API + SSE。
+ * DSH Desktop Bot 本地服务：静态页面 + JSON API + SSE。
  *
  * 两种用法：
  *   1. CLI：node app/server.mjs（默认 8787，供浏览器调试）
@@ -18,7 +18,21 @@ import { existsSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { ClawCore, ConversationStore, resolveLaunch } from '../src/core/index.js';
+import {
+  APP_NAME,
+  ClawCore,
+  ClawMemoryStore,
+  ConversationStore,
+  chooseProfileName,
+  defaultDataDir,
+  defaultWorkspace,
+  detectDshInstallations,
+  inspectDshInstall,
+  inspectDshProfile,
+  readDshProfiles,
+  resolveLaunch,
+} from '../src/core/index.js';
+import { backupCorruptFile, writeFileAtomic } from '../src/core/fs-utils.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, '..');
@@ -30,9 +44,11 @@ const DEFAULT_SETTINGS = {
   permission: 'ask',
   model: null,
   selfFeedback: { enabled: true },
-  avatar: { preset: 'classic' },
-  // agent 的工作目录和源码仓库分开：默认放用户目录，可在设置里改。
-  workspace: path.join(os.homedir(), 'ClawWorkspace'),
+  avatar: { shape: 'blob', color: 'blue' },
+  // agent 的工作目录和源码仓库分开：默认放用户目录，初始化时可改。
+  workspace: defaultWorkspace(),
+  dsh: { installRoot: '', profile: '' },
+  setup: { completedAt: null },
 };
 
 const MIME = {
@@ -57,10 +73,8 @@ const UPLOAD_MIME = {
   '.json': 'application/json; charset=utf-8',
   '.csv': 'text/csv; charset=utf-8',
   '.log': 'text/plain; charset=utf-8',
-  '.html': 'text/html; charset=utf-8',
-  '.js': 'text/javascript; charset=utf-8',
   '.ts': 'text/plain; charset=utf-8',
-  '.py': 'text/plain; charset=utf-8',
+    '.py': 'text/plain; charset=utf-8',
   '.zip': 'application/zip',
 };
 
@@ -89,7 +103,45 @@ function json(res, status, body) {
 
 function isInside(parent, child) {
   const relative = path.relative(parent, child);
-  return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
+  return relative === ''
+    || (!path.isAbsolute(relative) && relative !== '..' && !relative.startsWith(`..${path.sep}`));
+}
+
+/** 本地服务只接受回环 Host；浏览器带 Origin 时还必须同源。 */
+function isTrustedLocalRequest(req, port) {
+  let host;
+  try {
+    host = new URL(`http://${req.headers.host ?? ''}`);
+  } catch {
+    return false;
+  }
+  if (host.username || host.password || host.pathname !== '/' || host.search || host.hash) return false;
+  if (host.hostname !== '127.0.0.1' && host.hostname !== 'localhost') return false;
+  if (Number(host.port || 80) !== port) return false;
+
+  const origin = req.headers.origin;
+  if (!origin) return true;
+  let source;
+  try {
+    source = new URL(origin);
+  } catch {
+    return false;
+  }
+  return source.protocol === 'http:'
+    && (source.hostname === '127.0.0.1' || source.hostname === 'localhost')
+    && Number(source.port || 80) === port;
+}
+
+/** 工作区可以是绝对路径或 ~/...；不允许落在源码仓库里。 */
+function normalizeWorkspaceInput(input, { repoRoot: root = null, fallback = '' } = {}) {
+  let raw = typeof input === 'string' ? input.trim() : '';
+  if (!raw) raw = fallback;
+  if (!raw) return { error: '请填写工作区目录' };
+  if (raw === '~' || raw.startsWith('~/') || raw.startsWith('~\\')) raw = path.join(os.homedir(), raw.slice(1));
+  if (!path.isAbsolute(raw)) return { error: '工作区需要是绝对路径' };
+  const resolved = path.resolve(raw);
+  if (root && isInside(root, resolved)) return { error: '工作区不能放在源码仓库里' };
+  return { workspace: resolved };
 }
 
 async function readBody(req) {
@@ -100,14 +152,14 @@ async function readBody(req) {
 }
 
 /**
- * @param {{port?:number, mock?:boolean, mockMode?:string, dataDir?:string, profile?:string, log?:boolean}} options
+ * @param {{port?:number, mock?:boolean, mockMode?:string, dataDir?:string, profile?:string, installRoot?:string, log?:boolean}} options
  */
 export async function startServer(options = {}) {
   const port = options.port ?? Number(process.env.CLAW_UI_PORT ?? 8787);
   const mockMode = options.mock ?? process.env.CLAW_MOCK === '1';
   const mockBehavior = options.mockMode ?? process.env.CLAW_MOCK_MODE ?? 'normal';
   const log = options.log ?? true;
-  const dataDir = options.dataDir ?? process.env.CLAW_UI_DATA ?? path.join(repoRoot, '.app-data');
+  const dataDir = options.dataDir ?? process.env.CLAW_UI_DATA ?? defaultDataDir();
   const settingsPath = path.join(dataDir, 'settings.json');
 
   const pkg = JSON.parse(await readFile(path.join(repoRoot, 'package.json'), 'utf8'));
@@ -115,81 +167,312 @@ export async function startServer(options = {}) {
   async function loadSettings() {
     try {
       const saved = JSON.parse(await readFile(settingsPath, 'utf8'));
-      return { ...DEFAULT_SETTINGS, ...saved, selfFeedback: { ...DEFAULT_SETTINGS.selfFeedback, ...(saved.selfFeedback ?? {}) } };
-    } catch {
+      if (!saved || typeof saved !== 'object' || Array.isArray(saved)) throw new TypeError('settings.json 不是对象');
+      return {
+        ...DEFAULT_SETTINGS,
+        ...saved,
+        selfFeedback: { ...DEFAULT_SETTINGS.selfFeedback, ...(saved.selfFeedback ?? {}) },
+        avatar: { ...DEFAULT_SETTINGS.avatar, ...(saved.avatar ?? {}) },
+        dsh: { ...DEFAULT_SETTINGS.dsh, ...(saved.dsh ?? {}) },
+        setup: { ...DEFAULT_SETTINGS.setup, ...(saved.setup ?? {}) },
+      };
+    } catch (error) {
+      if (error instanceof SyntaxError || error instanceof TypeError) {
+        await backupCorruptFile(settingsPath).catch(() => {});
+      }
       return structuredClone(DEFAULT_SETTINGS);
     }
   }
 
   async function saveSettings() {
-    await mkdir(dataDir, { recursive: true });
-    await writeFile(settingsPath, `${JSON.stringify(settings, null, 2)}\n`, 'utf8');
+    await writeFileAtomic(settingsPath, `${JSON.stringify(settings, null, 2)}\n`);
   }
 
   const settings = await loadSettings();
-  if (typeof settings.workspace !== 'string' || settings.workspace.trim() === '') {
-    settings.workspace = DEFAULT_SETTINGS.workspace;
-  }
-  await mkdir(settings.workspace, { recursive: true });
+  const normalizedWorkspace = normalizeWorkspaceInput(settings.workspace, { repoRoot, fallback: defaultWorkspace() });
+  settings.workspace = normalizedWorkspace.workspace ?? defaultWorkspace();
+
   const uploadsDir = path.join(dataDir, 'uploads');
   await mkdir(uploadsDir, { recursive: true });
   const store = await new ConversationStore(path.join(dataDir, 'conversations')).init();
-  const launch = mockMode
-    ? {
-        command: process.execPath,
-        args: [path.join(repoRoot, 'test', 'fixtures', 'mock-runtime.mjs')],
-        env: { MOCK_MODE: mockBehavior },
-      }
-    : resolveLaunch({ profile: options.profile ?? process.env.CLAW_PROFILE ?? 'clawdev' });
-
-  const core = await ClawCore.create({ store, launch, selfFeedback: settings.selfFeedback });
-  await core.start();
-
-  // 默认模型：优先 deepseek-account/deepseek-flash，否则取目录第一个。
-  async function ensureModel() {
-    try {
-      const providers = await core.listModels();
-      const all = providers.flatMap((provider) =>
-        provider.models.map((entry) => ({ provider: provider.provider, id: entry.id, name: entry.name })),
-      );
-      if (settings.model && all.some((entry) => entry.provider === settings.model.provider && entry.id === settings.model.id)) return all;
-      const preferred = all.find((entry) => entry.provider === 'deepseek-account' && entry.id === 'deepseek-flash');
-      settings.model = preferred
-        ? { provider: preferred.provider, id: preferred.id }
-        : all[0]
-          ? { provider: all[0].provider, id: all[0].id }
-          : null;
-      await saveSettings();
-      return all;
-    } catch {
-      return [];
-    }
-  }
-  const catalog = await ensureModel();
+  const memory = await new ClawMemoryStore(path.join(dataDir, 'memory.json')).init();
 
   const clients = new Set();
-  core.onEvent('*', (event) => {
-    const payload = `data: ${JSON.stringify(event)}\n\n`;
-    for (const res of clients) res.write(payload);
-  });
+  const forceSetup = process.env.CLAW_REQUIRE_SETUP === '1';
+  const skipSetup = process.env.CLAW_SKIP_SETUP === '1';
+  let setupRequired = !settings.setup?.completedAt && (forceSetup || (!mockMode && !skipSetup));
+  let startupError = null;
 
-  function statePayload() {
+  let core = null;
+  let coreKey = null;
+  let activeConfig = null;
+  let coreStarting = null;
+
+  function mockLaunch() {
     return {
-      version: pkg.version,
-      conversations: core.listConversations(),
-      settings,
-      pendingApprovals: core.pendingApprovals(),
-      pendingQuestions: core.pendingQuestions(),
-      selfFeedback: core.getSelfFeedback(),
-      mock: mockMode,
-    workspace: settings.workspace,
+      command: process.execPath,
+      args: [path.join(repoRoot, 'test', 'fixtures', 'mock-runtime.mjs')],
+      // Electron 壳里 process.execPath 是 electron.exe；必须让它以 Node 模式跑 mock。
+      env: { MOCK_MODE: mockBehavior, ELECTRON_RUN_AS_NODE: '1' },
     };
   }
 
+  function launchFor(config) {
+    if (mockMode) return mockLaunch();
+    return resolveLaunch({ installRoot: config.installRoot, profile: config.profile });
+  }
+
+  function configKey(config) {
+    if (mockMode) return 'mock';
+    return `${config.installRoot}\u0000${config.profile}`;
+  }
+
+  function bindCoreEvents(instance) {
+    instance.onEvent('*', (event) => {
+      const payload = `data: ${JSON.stringify(event)}\n\n`;
+      for (const res of clients) res.write(payload);
+    });
+  }
+
+  async function closeCore() {
+    const previous = core;
+    core = null;
+    coreKey = null;
+    activeConfig = null;
+    if (previous) await previous.close().catch(() => {});
+  }
+
+  async function ensureCore(config) {
+    const key = configKey(config);
+    if (core && coreKey === key) return core;
+    if (coreStarting) await coreStarting.catch(() => {});
+    if (core && coreKey === key) return core;
+    await closeCore();
+    const startPromise = (async () => {
+      let next = null;
+      try {
+        next = await ClawCore.create({
+          store,
+          memory,
+          launch: launchFor(config),
+          selfFeedback: settings.selfFeedback,
+        });
+        await next.start();
+      } catch (error) {
+        await next?.close().catch(() => {});
+        throw error;
+      }
+      core = next;
+      coreKey = key;
+      activeConfig = { installRoot: config.installRoot || '', profile: config.profile || '' };
+      bindCoreEvents(core);
+      return core;
+    })();
+    coreStarting = startPromise;
+    try {
+      return await startPromise;
+    } finally {
+      if (coreStarting === startPromise) coreStarting = null;
+    }
+  }
+
+  function flattenProviders(providers) {
+    return (providers ?? []).flatMap((provider) =>
+      (provider.models ?? []).map((entry) => ({
+        provider: provider.provider,
+        name: entry.name ?? entry.id,
+        id: entry.id,
+      })));
+  }
+
+  /** 默认模型：用户选择的若还在目录里就保留，否则优先 deepseek-flash，再取第一个。 */
+  async function ensureModel({ requested = settings.model } = {}) {
+    if (!core) return { providers: [], all: [], model: settings.model };
+    let providers;
+    try {
+      providers = await core.listModels();
+    } catch {
+      return { providers: [], all: [], model: settings.model };
+    }
+    const all = flattenProviders(providers);
+    const matches = (candidate) => candidate
+      && all.find((entry) => entry.provider === candidate.provider && entry.id === candidate.id);
+    const preferred = all.find((entry) => entry.provider === 'deepseek-account' && entry.id === 'deepseek-flash');
+    const chosen = matches(requested) ?? preferred ?? all[0] ?? null;
+    settings.model = chosen ? { provider: chosen.provider, id: chosen.id } : null;
+    await saveSettings();
+    return { providers, all, model: settings.model };
+  }
+
+  function configuredInstallRoot() {
+    return options.installRoot ?? process.env.CLAW_DSH_ROOT ?? '';
+  }
+
+  function setupDetectionPayload() {
+    const detected = detectDshInstallations();
+    const profiles = readDshProfiles();
+    const explicitRoot = configuredInstallRoot();
+    const explicitInfo = explicitRoot ? inspectDshInstall(explicitRoot) : null;
+    const savedRoot = String(settings.dsh?.installRoot ?? '').trim();
+    const savedRootInfo = savedRoot ? inspectDshInstall(savedRoot) : null;
+    const installRoot = explicitInfo?.valid
+      ? explicitInfo.root
+      : (savedRootInfo?.valid ? savedRootInfo.root : '') || detected[0]?.root || explicitInfo?.root || savedRootInfo?.root || '';
+    const profile = options.profile ?? chooseProfileName(profiles, {
+      env: process.env,
+      saved: settings.dsh?.profile ?? '',
+    });
+    return {
+      detected,
+      profiles,
+      defaults: {
+        installRoot,
+        profile,
+        workspace: settings.workspace || defaultWorkspace(),
+        theme: settings.theme,
+        permission: settings.permission,
+        selfFeedback: settings.selfFeedback,
+        model: settings.model,
+        dataDir,
+      },
+    };
+  }
+
+  function resolveRuntimeConfig() {
+    const detection = setupDetectionPayload();
+    return {
+      installRoot: options.installRoot ?? detection.defaults.installRoot,
+      profile: options.profile ?? detection.defaults.profile,
+    };
+  }
+
+  function statePayload() {
+    const running = !setupRequired && core ? core : null;
+    const runtime = running && activeConfig
+      ? {
+          mode: mockMode ? 'mock' : 'dsh',
+          installRoot: activeConfig.installRoot || null,
+          profile: activeConfig.profile || null,
+          dataDir,
+        }
+      : null;
+    return {
+      appName: APP_NAME,
+      version: pkg.version,
+      conversations: running ? running.listConversations() : [],
+      settings,
+      pendingApprovals: running ? running.pendingApprovals() : [],
+      pendingQuestions: running ? running.pendingQuestions() : [],
+      selfFeedback: running ? running.getSelfFeedback() : settings.selfFeedback,
+      memoryRevision: memory.revision,
+      mock: mockMode,
+      workspace: settings.workspace,
+      setup: {
+        required: setupRequired,
+        dataDir,
+        startupError,
+      },
+      runtime,
+    };
+  }
+
+  if (!setupRequired) {
+    try {
+      await mkdir(settings.workspace, { recursive: true });
+      await ensureCore(resolveRuntimeConfig());
+      await ensureModel();
+    } catch (error) {
+      startupError = error?.message ?? String(error);
+      await closeCore();
+      setupRequired = true;
+    }
+  }
+
+  let actualPort = port;
   const server = createServer(async (req, res) => {
     try {
+      if (!isTrustedLocalRequest(req, actualPort)) return json(res, 403, { error: 'forbidden' });
       const url = new URL(req.url, `http://${req.headers.host}`);
       const pathname = url.pathname;
+
+      if (pathname === '/api/setup/detect' && req.method === 'GET') {
+        return json(res, 200, setupDetectionPayload());
+      }
+      if (pathname === '/api/setup/probe' && req.method === 'POST') {
+        const body = await readBody(req);
+        const rootInfo = inspectDshInstall(body.installRoot);
+        if (!rootInfo.valid) {
+          return json(res, 400, { error: rootInfo.errors.join('；') || 'DSH 安装目录无效', details: rootInfo });
+        }
+        const profile = String(body.profile ?? '').trim();
+        const profileInfo = inspectDshProfile(profile);
+        if (!profileInfo.ready) {
+          return json(res, 400, { error: profileInfo.error ?? 'DSH profile 不可用', profile: profileInfo });
+        }
+        try {
+          const instance = await ensureCore({ installRoot: rootInfo.root, profile });
+          const providers = await instance.listModels();
+          return json(res, 200, { ok: true, installRoot: rootInfo.root, profile, profileInfo, providers });
+        } catch (error) {
+          return json(res, 502, { error: `DSH 启动失败：${error?.message ?? error}`, code: error?.code ?? 'CLAW_DSH_START_FAILED' });
+        }
+      }
+      if (pathname === '/api/setup/complete' && req.method === 'POST') {
+        const body = await readBody(req);
+        const rootInfo = inspectDshInstall(body.installRoot);
+        if (!rootInfo.valid) {
+          return json(res, 400, { error: rootInfo.errors.join('；') || 'DSH 安装目录无效', details: rootInfo });
+        }
+        const profile = String(body.profile ?? '').trim();
+        const profileInfo = inspectDshProfile(profile);
+        if (!profileInfo.ready) {
+          return json(res, 400, { error: profileInfo.error ?? 'DSH profile 不可用', profile: profileInfo });
+        }
+        const workspaceCheck = normalizeWorkspaceInput(body.workspace, {
+          repoRoot,
+          fallback: settings.workspace || defaultWorkspace(),
+        });
+        if (workspaceCheck.error) return json(res, 400, { error: workspaceCheck.error });
+        const workspace = workspaceCheck.workspace;
+
+        const nextSelfFeedback = { ...settings.selfFeedback };
+        if (typeof body.selfFeedback === 'boolean') nextSelfFeedback.enabled = body.selfFeedback;
+        if (body.selfFeedback && typeof body.selfFeedback === 'object' && typeof body.selfFeedback.enabled === 'boolean') {
+          nextSelfFeedback.enabled = body.selfFeedback.enabled;
+        }
+        if (body.theme === 'dark' || body.theme === 'light') settings.theme = body.theme;
+        if (body.permission === 'ask' || body.permission === 'never') settings.permission = body.permission;
+        settings.selfFeedback = nextSelfFeedback;
+        settings.workspace = workspace;
+        settings.dsh = { ...settings.dsh, installRoot: rootInfo.root, profile };
+        await mkdir(workspace, { recursive: true });
+
+        const requestedModel = body.model
+          && typeof body.model.provider === 'string'
+          && typeof body.model.id === 'string'
+          ? { provider: body.model.provider, id: body.model.id }
+          : settings.model;
+        try {
+          const instance = await ensureCore({ installRoot: rootInfo.root, profile });
+          instance.setSelfFeedback(settings.selfFeedback);
+          const modelResult = await ensureModel({ requested: requestedModel });
+          settings.setup = { ...settings.setup, completedAt: new Date().toISOString() };
+          await saveSettings();
+          setupRequired = false;
+          startupError = null;
+          return json(res, 200, { ok: true, state: statePayload(), model: modelResult.model });
+        } catch (error) {
+          return json(res, 502, { error: `DSH 启动失败：${error?.message ?? error}`, code: error?.code ?? 'CLAW_DSH_START_FAILED' });
+        }
+      }
+      if (pathname === '/api/setup/reset' && req.method === 'POST') {
+        await closeCore();
+        settings.setup = { ...settings.setup, completedAt: null };
+        await saveSettings();
+        setupRequired = true;
+        startupError = null;
+        return json(res, 200, { ok: true, state: statePayload() });
+      }
 
       if (pathname === '/api/state' && req.method === 'GET') return json(res, 200, statePayload());
       if (pathname === '/api/events' && req.method === 'GET') {
@@ -202,6 +485,9 @@ export async function startServer(options = {}) {
         clients.add(res);
         req.on('close', () => clients.delete(res));
         return;
+      }
+      if ((setupRequired || !core) && pathname.startsWith('/api/')) {
+        return json(res, 409, { error: '请先完成初始化配置', code: 'CLAW_SETUP_REQUIRED' });
       }
       if (pathname === '/api/models' && req.method === 'GET') {
         return json(res, 200, { providers: await core.listModels() });
@@ -216,7 +502,96 @@ export async function startServer(options = {}) {
       }
       const eventsMatch = pathname.match(/^\/api\/conversations\/([^/]+)\/events$/);
       if (eventsMatch && req.method === 'GET') {
-        return json(res, 200, { events: await core.events(decodeURIComponent(eventsMatch[1])) });
+        const conversationId = decodeURIComponent(eventsMatch[1]);
+        if (!core.getConversation(conversationId)) return json(res, 404, { error: 'unknown conversation' });
+        return json(res, 200, { events: await core.events(conversationId) });
+      }
+      const episodesMatch = pathname.match(/^\/api\/conversations\/([^/]+)\/episodes$/);
+      if (episodesMatch && req.method === 'GET') {
+        return json(res, 200, { episodes: core.listEpisodes(decodeURIComponent(episodesMatch[1])) });
+      }
+      if (pathname === '/api/memories' && req.method === 'GET') {
+        const conversationId = url.searchParams.get('conversationId');
+        const includeArchived = url.searchParams.get('includeArchived') === '1';
+        const archivedOnly = url.searchParams.get('archivedOnly') === '1';
+        return json(res, 200, {
+          memories: core.listMemories({ conversationId, includeArchived, archivedOnly }),
+          state: conversationId ? core.getMemoryState(conversationId) : null,
+          revision: memory.revision,
+        });
+      }
+      if (pathname === '/api/memories' && req.method === 'POST') {
+        const body = await readBody(req);
+        if (typeof body.text !== 'string' || body.text.trim() === '') {
+          return json(res, 400, { error: '记忆内容不能为空' });
+        }
+        try {
+          const item = await core.remember({
+            text: body.text,
+            kind: body.kind ?? 'fact',
+            scope: body.scope ?? 'user',
+            conversationId: body.conversationId ?? null,
+            pinned: body.pinned === true,
+            importance: body.importance ?? null,
+            tags: body.tags ?? [],
+            expiresAt: body.expiresAt ?? null,
+            evidence: body.evidence ?? null,
+            source: body.source === 'ui' ? 'ui' : 'api',
+          });
+          return json(res, 201, { memory: item });
+        } catch (error) {
+          return json(res, 400, { error: error.message });
+        }
+      }
+      if (pathname === '/api/memories/journal' && req.method === 'GET') {
+        const limit = Math.min(500, Math.max(1, Number(url.searchParams.get('limit') ?? 100) || 100));
+        const conversationId = url.searchParams.get('conversationId');
+        return json(res, 200, { entries: core.listMemoryJournal({ limit, conversationId }) });
+      }
+      if (pathname === '/api/memories/consolidate' && req.method === 'POST') {
+        return json(res, 200, await core.consolidateMemory({ actor: 'user' }));
+      }
+      const undoMatch = pathname.match(/^\/api\/memories\/journal\/([^/]+)\/undo$/);
+      if (undoMatch && req.method === 'POST') {
+        const ok = await core.undoMemoryChange(decodeURIComponent(undoMatch[1]));
+        return json(res, ok ? 200 : 404, { ok });
+      }
+      const memoryActionMatch = pathname.match(/^\/api\/memories\/([^/]+)\/(archive|restore|supersede)$/);
+      if (memoryActionMatch && req.method === 'POST') {
+        const [, memoryId, action] = memoryActionMatch;
+        if (action === 'archive') {
+          const item = await core.archiveMemory(decodeURIComponent(memoryId));
+          return json(res, item ? 200 : 404, item ? { memory: item } : { error: 'memory not found' });
+        }
+        if (action === 'restore') {
+          const item = await core.restoreMemory(decodeURIComponent(memoryId));
+          return json(res, item ? 200 : 404, item ? { memory: item } : { error: 'memory not found' });
+        }
+        const body = await readBody(req);
+        const item = await core.supersedeMemory(decodeURIComponent(memoryId), body.newId ?? null);
+        return json(res, item ? 200 : 404, item ? { memory: item } : { error: 'memory or replacement not found' });
+      }
+      const memoryPatchMatch = pathname.match(/^\/api\/memories\/([^/]+)$/);
+      if (memoryPatchMatch && req.method === 'PATCH') {
+        const body = await readBody(req);
+        try {
+          const item = await core.updateMemory(decodeURIComponent(memoryPatchMatch[1]), body, {
+            actor: 'user',
+            expectedUpdatedAt: body.expectedUpdatedAt ?? null,
+          });
+          return json(res, item ? 200 : 404, item ? { memory: item } : { error: 'memory not found' });
+        } catch (error) {
+          return json(res, error.code === 'CLAW_MEMORY_CONFLICT' ? 409 : 400, { error: error.message });
+        }
+      }
+      const memoryMatch = pathname.match(/^\/api\/memories\/([^/]+)$/);
+      if (memoryMatch && req.method === 'GET') {
+        const item = core.getMemoryItem(decodeURIComponent(memoryMatch[1]));
+        return json(res, item ? 200 : 404, item ? { memory: item } : { error: 'memory not found' });
+      }
+      if (memoryMatch && req.method === 'DELETE') {
+        const ok = await core.forgetMemory(decodeURIComponent(memoryMatch[1]));
+        return json(res, ok ? 200 : 404, { ok });
       }
       // 用户附件：落盘后回读，供消息区展示（图片预览 / 文件下载）
       const uploadMatch = pathname.match(/^\/api\/uploads\/([^/]+)$/);
@@ -227,6 +602,7 @@ export async function startServer(options = {}) {
           res.writeHead(200, {
             'content-type': UPLOAD_MIME[path.extname(name).toLowerCase()] ?? 'application/octet-stream',
             'cache-control': 'private, max-age=31536000, immutable',
+            'x-content-type-options': 'nosniff',
           });
           res.end(data);
         } catch {
@@ -236,6 +612,7 @@ export async function startServer(options = {}) {
       }
       if (pathname === '/api/turn' && req.method === 'POST') {
         const body = await readBody(req);
+        const text = typeof body.text === 'string' ? body.text : '';
         const conversation = core.getConversation(body.conversationId);
         if (!conversation) return json(res, 404, { error: 'unknown conversation' });
         if (conversation.sessionLost) return json(res, 409, { error: 'session lost' });
@@ -243,6 +620,9 @@ export async function startServer(options = {}) {
           return json(res, 409, { error: '这个会话的工作区在源码仓库里，已停用；请在新工作区开一个新对话' });
         }
         const attachments = Array.isArray(body.attachments) ? body.attachments : null;
+        if (text.trim() === '' && !(attachments && attachments.length > 0)) {
+          return json(res, 400, { error: '消息内容不能为空' });
+        }
         if (attachments) {
           if (attachments.length > 8) return json(res, 413, { error: '一条消息最多 8 个附件' });
           let total = 0;
@@ -261,10 +641,11 @@ export async function startServer(options = {}) {
           storedAttachments.push({ ...item, url: `/api/uploads/${file}`, size: bytes.length });
         }
         try {
-          const turn = core.send(conversation.id, body.text, {
+          const turn = core.send(conversation.id, text, {
             model: settings.model,
             approvalPolicy: settings.permission,
             attachments: storedAttachments.length > 0 ? storedAttachments : null,
+            newEpisode: body.newEpisode === true,
           });
           return json(res, 202, { turnId: turn.turnId });
         } catch (error) {
@@ -294,13 +675,14 @@ export async function startServer(options = {}) {
         if (patch.model && typeof patch.model.provider === 'string' && typeof patch.model.id === 'string') {
           settings.model = { provider: patch.model.provider, id: patch.model.id };
         }
-        if (patch.avatar?.preset) settings.avatar = { preset: String(patch.avatar.preset) };
-        if (typeof patch.workspace === 'string' && path.isAbsolute(patch.workspace)) {
-          const next = path.resolve(patch.workspace);
-          if (isInside(repoRoot, next)) {
-            return json(res, 400, { error: '工作区不能放在源码仓库里' });
-          }
-          settings.workspace = next;
+        // 形象是「形状 + 颜色」两个字段一起存；旧设置里的 preset 由界面按预设还原
+        if (patch.avatar && typeof patch.avatar.shape === 'string' && typeof patch.avatar.color === 'string') {
+          settings.avatar = { shape: patch.avatar.shape, color: patch.avatar.color };
+        }
+        if (typeof patch.workspace === 'string') {
+          const check = normalizeWorkspaceInput(patch.workspace, { repoRoot });
+          if (check.error) return json(res, 400, { error: check.error });
+          settings.workspace = check.workspace;
           await mkdir(settings.workspace, { recursive: true });
         }
         if (patch.selfFeedback) {
@@ -321,9 +703,12 @@ export async function startServer(options = {}) {
       } catch {
         return json(res, 400, { error: 'bad path' });
       }
-      if (!file.startsWith(publicDir) || !existsSync(file)) return json(res, 404, { error: 'not found' });
+      if (!isInside(publicDir, file) || !existsSync(file)) return json(res, 404, { error: 'not found' });
       const content = await readFile(file);
-      res.writeHead(200, { 'content-type': MIME[path.extname(file)] ?? 'application/octet-stream' });
+      res.writeHead(200, {
+        'content-type': MIME[path.extname(file)] ?? 'application/octet-stream',
+        'x-content-type-options': 'nosniff',
+      });
       res.end(content);
     } catch (error) {
       json(res, 500, { error: error.message });
@@ -335,25 +720,31 @@ export async function startServer(options = {}) {
     server.listen(port, '127.0.0.1', resolve);
   });
   const address = server.address();
-  const actualPort = typeof address === 'object' && address ? address.port : port;
+  actualPort = typeof address === 'object' && address ? address.port : port;
   const url = `http://127.0.0.1:${actualPort}`;
 
   if (log) {
-    console.log(`Claw 工作台: ${url}${mockMode ? '  (mock runtime)' : ''}`);
-    console.log(`model: ${settings.model ? `${settings.model.provider}/${settings.model.id}` : '(none)'}  权限: ${settings.permission}`);
-    if (!mockMode && catalog.length === 0) console.warn('模型目录为空，检查 DSH 登录态');
+    console.log(`${APP_NAME} 工作台: ${url}${mockMode ? '  (mock runtime)' : ''}`);
+    if (setupRequired) {
+      console.log('首次启动：等待初始化配置');
+    } else {
+      console.log(`model: ${settings.model ? `${settings.model.provider}/${settings.model.id}` : '(none)'}  权限: ${settings.permission}`);
+      if (!mockMode && !settings.model) console.warn('模型目录为空，检查 DSH 登录态');
+    }
   }
 
   return {
     url,
     port: actualPort,
-    core,
+    get core() {
+      return core;
+    },
     settings: () => statePayload(),
     async close() {
       for (const res of clients) res.end();
       clients.clear();
       await new Promise((resolve) => server.close(resolve));
-      await core.close();
+      if (core) await core.close();
     },
   };
 }

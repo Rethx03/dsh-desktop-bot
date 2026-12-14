@@ -10,6 +10,17 @@
  * UI 只需要：create / send / cancel / onEvent / list。
  */
 import { randomUUID } from 'node:crypto';
+import path from 'node:path';
+import { ClawMemoryStore } from './memory-store.js';
+import {
+  DEFAULT_BOT_IDENTITY,
+  DEFAULT_CONTEXT_LIMITS,
+  DEFAULT_ROTATION_POLICY,
+  buildContextPack,
+  buildEpisodeSummary,
+  buildHandoffSnapshot,
+  shouldRotateEpisode,
+} from './context.js';
 import { buildTranscript, recentTurns } from './history.js';
 import { shouldRetryRuntimeExit } from './recovery.js';
 import { buildTurnSummary } from './summary.js';
@@ -40,6 +51,9 @@ export class ClawCore {
   #approvalTimeoutMs;
   #turnTimeoutMs;
   #selfFeedback;
+  #memory;
+  #rotationPolicy;
+  #identity;
   #queue = [];
   #active = null;
   #listeners = new Map();
@@ -50,16 +64,21 @@ export class ClawCore {
 
   constructor({
     store,
+    memory,
     clientFactory,
     onApproval = null,
     onQuestion = null,
     approvalTimeoutMs = 300_000,
     turnTimeoutMs = 600_000,
     selfFeedback = null,
+    rotationPolicy = null,
+    identity = DEFAULT_BOT_IDENTITY,
   }) {
     if (!store) throw new Error('ClawCore requires a store');
+    if (!memory) throw new Error('ClawCore requires a memory store');
     if (typeof clientFactory !== 'function') throw new Error('ClawCore requires a clientFactory');
     this.#store = store;
+    this.#memory = memory;
     this.#clientFactory = clientFactory;
     this.#onApproval = onApproval;
     this.#onQuestion = onQuestion;
@@ -69,15 +88,23 @@ export class ClawCore {
       enabled: selfFeedback?.enabled === true,
       prompt: selfFeedback?.prompt ?? DEFAULT_SELF_FEEDBACK_PROMPT,
     };
+    this.#rotationPolicy = { ...DEFAULT_ROTATION_POLICY, ...(rotationPolicy ?? {}) };
+    this.#identity = identity ?? DEFAULT_BOT_IDENTITY;
   }
 
   /** 便捷构造：store + 默认 RuntimeClient 工厂。 */
-  static async create({ dataDir, store, launch, makeClient, ...options }) {
+  static async create({ dataDir, store, memory, launch, makeClient, ...options }) {
     const { ConversationStore } = await import('./store.js');
     if (!store) {
       store = new ConversationStore(dataDir);
     }
     await store.init();
+    let memoryStore = memory;
+    if (!memoryStore) {
+      const baseDir = dataDir ?? store.dataDir ?? null;
+      memoryStore = new ClawMemoryStore(baseDir ? path.join(baseDir, 'memory.json') : null);
+    }
+    await memoryStore.init();
 
     let factory = makeClient;
     if (!factory) {
@@ -92,7 +119,7 @@ export class ClawCore {
             : null,
         });
     }
-    const core = new ClawCore({ store, clientFactory: factory, ...options });
+    const core = new ClawCore({ store, memory: memoryStore, clientFactory: factory, ...options });
     return core;
   }
 
@@ -184,16 +211,69 @@ export class ClawCore {
     return this.#store.readEvents(conversationId);
   }
 
+  /* ---------------- 记忆与 episode ---------------- */
+
+  getMemoryState(conversationId) {
+    return this.#memory.getState(conversationId);
+  }
+
+  listMemories(options = {}) {
+    return this.#memory.listItems(options);
+  }
+
+  remember(options = {}) {
+    return this.#memory.remember(options);
+  }
+
+  getMemoryItem(id) {
+    return this.#memory.getItem(id);
+  }
+
+  updateMemory(id, patch, options = {}) {
+    return this.#memory.update(id, patch, options);
+  }
+
+  archiveMemory(id, options = {}) {
+    return this.#memory.archive(id, options);
+  }
+
+  restoreMemory(id, options = {}) {
+    return this.#memory.restore(id, options);
+  }
+
+  supersedeMemory(oldId, newId, options = {}) {
+    return this.#memory.supersede(oldId, newId, options);
+  }
+
+  forgetMemory(id) {
+    return this.#memory.forget(id);
+  }
+
+  listMemoryJournal(options = {}) {
+    return this.#memory.listJournal(options);
+  }
+
+  undoMemoryChange(entryId, options = {}) {
+    return this.#memory.undoJournal(entryId, options);
+  }
+
+  consolidateMemory(options = {}) {
+    return this.#memory.consolidate(options);
+  }
+
+  listEpisodes(conversationId) {
+    return this.#store.listEpisodes(conversationId);
+  }
+
+  currentEpisode(conversationId) {
+    return this.#store.currentEpisode(conversationId);
+  }
 
   /** 会话丢失后，由用户显式选择「重新开始」：换一个新的 session_id。 */
   async resetSession(conversationId) {
     const conversation = this.#store.getConversation(conversationId);
     if (!conversation) throw coreError(CORE_ERRORS.UNKNOWN_CONVERSATION, `unknown conversation: ${conversationId}`);
-    return this.#store.patchConversation(conversationId, {
-      sessionId: null,
-      sessionLost: false,
-      state: 'idle',
-    });
+    return this.#store.resetSession(conversationId);
   }
 
   /* ---------------- 一轮对话 ---------------- */
@@ -203,7 +283,13 @@ export class ClawCore {
    *   - result 在该轮真正结束后 resolve 为 outcome；
    *   - 事件通过 onEvent(conversationId) 实时推送。
    */
-  send(conversationId, prompt, { model = null, reasoningEffort = null, approvalPolicy = null, attachments = null } = {}) {
+  send(conversationId, prompt, {
+    model = null,
+    reasoningEffort = null,
+    approvalPolicy = null,
+    attachments = null,
+    newEpisode = false,
+  } = {}) {
     if (this.#closed) throw coreError(CORE_ERRORS.CLOSED, 'core is closed');
     const conversation = this.#store.getConversation(conversationId);
     if (!conversation) throw coreError(CORE_ERRORS.UNKNOWN_CONVERSATION, `unknown conversation: ${conversationId}`);
@@ -214,7 +300,7 @@ export class ClawCore {
     if (typeof prompt !== 'string') throw new Error('prompt must be a string');
     if (prompt.trim() === '' && !hasAttachments) throw new Error('prompt must be a non-empty string');
     const queued = this.#queue.some((job) => job.conversationId === conversationId) ||
-      this.#active?.conversationId === conversationId;
+      (this.#active?.conversationId === conversationId && !this.#active.ended);
     if (queued) throw coreError(CORE_ERRORS.CONVERSATION_BUSY, 'this conversation already has a running or queued turn');
 
     const turnId = `turn-${randomUUID()}`;
@@ -232,6 +318,7 @@ export class ClawCore {
       reasoningEffort,
       approvalPolicy,
       attachments: hasAttachments ? attachments : null,
+      newEpisode: newEpisode === true,
       resolve,
       reject,
     });
@@ -247,7 +334,7 @@ export class ClawCore {
       job.resolve(failedOutcome('cancelled', null, null));
       return true;
     }
-    if (this.#active?.conversationId === conversationId) {
+    if (this.#active?.conversationId === conversationId && !this.#active.ended) {
       // 轮次可能还在建会话/落库，requestId 尚未产生：
       // 先打标记，等 execute 真正发出去后补发 cancel。
       this.#active.cancelRequested = true;
@@ -297,7 +384,12 @@ export class ClawCore {
     }
     const active = this.#active;
     if (!active || (event.requestId && event.requestId !== active.requestId)) return;
-    const enriched = { ...event, conversationId: active.conversationId, turnId: active.turnId };
+    const enriched = {
+      ...event,
+      conversationId: active.conversationId,
+      turnId: active.turnId,
+      ...(active.episodeId ? { episodeId: active.episodeId } : {}),
+    };
     void this.#persist(active.conversationId, enriched);
     this.#emit(enriched);
   }
@@ -459,6 +551,7 @@ export class ClawCore {
   async #run(job) {
     const { conversationId, turnId, prompt } = job;
     const startedAt = Date.now();
+    let episode = null;
     try {
       if (!this.#client?.isAlive) {
         await this.start();
@@ -466,10 +559,102 @@ export class ClawCore {
       let conversation = this.#store.getConversation(conversationId);
       if (!conversation) throw coreError(CORE_ERRORS.UNKNOWN_CONVERSATION, `unknown conversation: ${conversationId}`);
 
-      const sessionId = conversation.sessionId ?? `claw-${randomUUID()}`;
-      if (!conversation.sessionId) {
-        conversation = await this.#store.patchConversation(conversationId, { sessionId });
+      let sessionId = conversation.sessionId;
+      let handoff = null;
+      let rotatedFrom = null;
+      let episodeMemory = null;
+
+      if (sessionId) {
+        const ensured = await this.#store.ensureEpisode(conversationId, { sessionId });
+        conversation = ensured.conversation;
+        episode = ensured.episode;
+
+        const decision = shouldRotateEpisode({
+          episode,
+          state: this.#memory.getState(conversationId),
+          policy: this.#rotationPolicy,
+          now: Date.now(),
+          force: job.newEpisode === true,
+        });
+        if (decision.rotate) {
+          const previous = episode;
+          const events = await this.#store.readEvents(conversationId);
+          const summary = buildEpisodeSummary(events, {
+            episodeId: previous.id,
+            maxChars: DEFAULT_CONTEXT_LIMITS.episodeSummaryChars,
+          });
+          const nextEpisodeId = `ep-${randomUUID()}`;
+          const nextSessionId = `claw-${randomUUID()}`;
+          const state = this.#memory.getState(conversationId);
+          const coreMemories = this.#memory.coreMemories(conversationId);
+          const snapshot = buildHandoffSnapshot({
+            fromEpisode: previous,
+            toEpisodeId: nextEpisodeId,
+            summary,
+            state,
+            memoryIds: coreMemories.map((item) => item.id),
+            memoryRevision: this.#memory.revision,
+            createdAt: new Date().toISOString(),
+          });
+          const rotated = await this.#store.rotateEpisode(conversationId, {
+            oldSummary: summary,
+            oldCloseReason: decision.reason,
+            newSessionId: nextSessionId,
+            newEpisodeId: nextEpisodeId,
+            handoff: snapshot,
+            at: snapshot.createdAt,
+          });
+          conversation = rotated.conversation;
+          episode = rotated.episode;
+          sessionId = nextSessionId;
+          rotatedFrom = previous;
+          handoff = snapshot;
+          if (summary) {
+            try {
+              episodeMemory = await this.#memory.remember({
+                text: summary,
+                kind: 'episode',
+                scope: 'conversation',
+                conversationId,
+                source: `episode:${previous.id}`,
+                tags: ['episode-summary'],
+              });
+            } catch {
+              episodeMemory = null;
+            }
+          }
+        }
+      } else {
+        sessionId = `claw-${randomUUID()}`;
+        const startedEpisode = await this.#store.startEpisode(conversationId, {
+          sessionId,
+          reason: conversation.turnCount > 0 ? 'reset' : 'first',
+          startedAt: new Date().toISOString(),
+        });
+        conversation = startedEpisode.conversation;
+        episode = startedEpisode.episode;
       }
+
+      job.episodeId = episode?.id ?? null;
+      const state = this.#memory.getState(conversationId);
+      const coreMemories = this.#memory.coreMemories(conversationId);
+      const recallItems = this.#memory.recall(prompt, {
+        conversationId,
+        limit: DEFAULT_CONTEXT_LIMITS.recallItems,
+        maxChars: DEFAULT_CONTEXT_LIMITS.recallChars,
+        ...(episodeMemory?.id ? { excludeIds: [episodeMemory.id] } : {}),
+      });
+      const contextPack = buildContextPack({
+        identity: this.#identity,
+        state,
+        coreMemories,
+        recallItems,
+        handoff,
+        limits: DEFAULT_CONTEXT_LIMITS,
+        memoryRevision: this.#memory.revision,
+        episodeId: episode?.id ?? null,
+      });
+
       conversation = await this.#store.patchConversation(conversationId, { state: 'running' });
 
       const started = {
@@ -477,6 +662,9 @@ export class ClawCore {
         turnId,
         conversationId,
         sessionId,
+        episodeId: episode?.id ?? null,
+        ...(rotatedFrom ? { handoffFrom: rotatedFrom.id } : {}),
+        contextManifest: contextPack.manifest,
         prompt,
         ...(job.attachments
           ? {
@@ -501,6 +689,7 @@ export class ClawCore {
         approvalPolicy: job.approvalPolicy,
         afterTurn: this.#selfFeedback.enabled ? { prompt: this.#selfFeedback.prompt } : null,
         attachments: job.attachments,
+        context: contextPack.context,
         turnTimeoutMs: this.#turnTimeoutMs,
       };
       let handle = this.#client.execute(execArgs);
@@ -528,17 +717,21 @@ export class ClawCore {
         startedAt,
         endedAt: Date.now(),
       });
+      summary.episodeId = episode?.id ?? null;
       const didWork = summary.files.length > 0 || outcome.events.some((event) => event.kind === 'tool.started');
       if (didWork) {
         await this.#persist(conversationId, summary);
         this.#emit(summary);
       }
 
+      // 结果已经产生：之后的记忆/收尾落盘不应再让「停止」命中已完成的一轮。
+      job.ended = true;
       const ended = {
         kind: 'turn.ended',
         turnId,
         conversationId,
         sessionId,
+        episodeId: episode?.id ?? null,
         status: outcome.status,
         ok: outcome.ok,
         text: outcome.text,
@@ -551,22 +744,71 @@ export class ClawCore {
       this.#emit(ended);
 
       if (outcome.resumeRejected) {
+        await this.#store.recordEpisodeTurn(conversationId, {
+          episodeId: episode?.id,
+          endedAt: new Date().toISOString(),
+          boundaryReady: false,
+        }).catch(() => {});
+        await this.#store.markEpisodeLost(conversationId).catch(() => {});
         await this.#store.patchConversation(conversationId, { state: 'broken', sessionLost: true, turnCount: conversation.turnCount + 1 });
         const lost = { kind: 'session.lost', conversationId, sessionId, error: outcome.error };
         await this.#persist(conversationId, lost);
         this.#emit(lost);
       } else {
+        let nextState = this.#memory.getState(conversationId);
+        let memoryFailed = false;
+        const endedAt = new Date().toISOString();
+        try {
+          const updated = await this.#memory.updateAfterTurn(conversationId, {
+            prompt,
+            events: outcome.events,
+            outcome,
+            now: endedAt,
+          });
+          nextState = updated.state;
+          const consolidated = await this.#memory.consolidate({ now: endedAt }).catch(() => null);
+          this.#emit({
+            kind: 'memory.updated',
+            conversationId,
+            revision: this.#memory.revision,
+            captured: Array.isArray(updated.captured) ? updated.captured.length : 0,
+            consolidated: consolidated?.total ?? 0,
+          });
+        } catch {
+          memoryFailed = true;
+        }
+        const boundaryReady = outcome.ok === true &&
+          outcome.status === 'completed' &&
+          !memoryFailed &&
+          !nextState?.activeGoal &&
+          (nextState?.openLoops?.length ?? 0) === 0 &&
+          this.#pendingApprovals.size === 0 &&
+          this.#pendingQuestions.size === 0;
+        await this.#store.recordEpisodeTurn(conversationId, {
+          episodeId: episode?.id,
+          endedAt,
+          boundaryReady,
+          boundaryReason: boundaryReady ? 'turn-complete' : null,
+        }).catch(() => {});
         await this.#store.patchConversation(conversationId, {
           state: outcome.status === 'cancelled' ? 'idle' : outcome.ok ? 'idle' : 'failed',
           turnCount: conversation.turnCount + 1,
         });
       }
-      return { ...outcome, turnId, conversationId };
+      return {
+        ...outcome,
+        turnId,
+        conversationId,
+        episodeId: episode?.id ?? null,
+        handoffFrom: rotatedFrom?.id ?? null,
+      };
     } catch (error) {
+      job.ended = true;
       const ended = {
         kind: 'turn.ended',
         turnId,
         conversationId,
+        ...(episode?.id ? { episodeId: episode.id } : {}),
         status: 'failed',
         ok: false,
         text: '',

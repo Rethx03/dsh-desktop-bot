@@ -1,11 +1,12 @@
 import { createStream } from 'claw-messages';
 import 'claw-messages/styles.css';
 import { createMarkdownTextRenderer } from 'claw-messages/markdown';
-import { mountBlobMark, AVATAR_PRESETS } from 'blobmark/vanilla';
+import { mountBlobMark, AVATAR_PRESETS, COLOR_OPTIONS, SHAPE_OPTIONS } from 'blobmark/vanilla';
 import 'blobmark/style.css';
 import { ChatModel } from '../../src/ui/chat-model.js';
 import { retryPayload } from '../../src/ui/retry.js';
 import { createTextRenderer } from '../../src/ui/text-renderer.js';
+import { patchMarkdown } from '../../src/ui/markdown-stream.js';
 
 const $ = (id) => document.getElementById(id);
 /** 用户消息气泡里的附件排版（图片一行、文件跟正文同行）；其余文本仍走默认 Markdown。 */
@@ -13,12 +14,14 @@ const textRenderer = createTextRenderer(createMarkdownTextRenderer());
 const streamEl = $('stream');
 const scrollerEl = $('scroller');
 const entryNodes = new Map();
-const convButtons = new Map();
 const CHECK_ICON =
   '<svg class="menu-check" width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M3 7.4 5.8 10 11 4.4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 
 let model = new ChatModel();
 let avatar = null;
+/** 设置里放大的当前形象；形状缩略图按形状 id 记下来，换色时一起换。 */
+let avatarPreview = null;
+const shapeMarks = new Map();
 let stream = null;
 let state = null;
 let activeConversationId = null;
@@ -88,43 +91,41 @@ function openExternal(url) {
 
 /* ---------------- 消息流 ---------------- */
 
+/** 卡片上所有按钮、链接动作的入口。 */
+function handleAction(action) {
+  if (action.type === 'ask.answer') {
+    void api('/api/approvals', {
+      method: 'POST',
+      body: JSON.stringify({ approvalId: action.item.id, decision: action.value }),
+    }).catch((error) => notify(`审批失败：${error.message}`, { tone: 'fail' }));
+    return;
+  }
+  if (action.type === 'choice.pick') {
+    void api('/api/questions', {
+      method: 'POST',
+      body: JSON.stringify({
+        askId: action.item.id,
+        answers: [{ id: action.item.questionId, selected: [action.value] }],
+      }),
+    }).catch((error) => notify(`提交选择失败：${error.message}`, { tone: 'fail' }));
+    return;
+  }
+  if (action.type === 'link.open') {
+    openExternal(action.url);
+    return;
+  }
+  if (action.type === 'action' && action.label === '新开会话') {
+    void newConversation();
+    return;
+  }
+  if (action.type === 'action' && action.label === '重试') {
+    retryLastPrompt();
+  }
+}
+
 function ensureStream(theme = state?.settings?.theme ?? 'dark') {
   if (stream) return stream;
-  stream = createStream(streamEl, {
-    theme,
-    markdown: true,
-    textRenderer,
-    onAction(action) {
-      if (action.type === 'ask.answer') {
-        void api('/api/approvals', {
-          method: 'POST',
-          body: JSON.stringify({ approvalId: action.item.id, decision: action.value }),
-        }).catch((error) => notify(`审批失败：${error.message}`, { tone: 'fail' }));
-        return;
-      }
-      if (action.type === 'choice.pick') {
-        void api('/api/questions', {
-          method: 'POST',
-          body: JSON.stringify({
-            askId: action.item.id,
-            answers: [{ id: action.item.questionId, selected: [action.value] }],
-          }),
-        }).catch((error) => notify(`提交选择失败：${error.message}`, { tone: 'fail' }));
-        return;
-      }
-      if (action.type === 'link.open') {
-        openExternal(action.url);
-        return;
-      }
-      if (action.type === 'action' && action.label === '新开会话') {
-        void newConversation();
-        return;
-      }
-      if (action.type === 'action' && action.label === '重试') {
-        retryLastPrompt();
-      }
-    },
-  });
+  stream = createStream(streamEl, { theme, markdown: true, textRenderer, onAction: handleAction });
   return stream;
 }
 
@@ -161,7 +162,8 @@ function applyActions(actions) {
         continue;
       }
       if (message.kind === 'thinking') {
-        const controller = s.beginThinking();
+        // 思考中默认展开，结束（finish）时再收起。
+        const controller = s.beginThinking({ open: true });
         if (message.text) controller.push(message.text);
         entryNodes.set(message.id, { controller });
         continue;
@@ -186,7 +188,8 @@ function applyActions(actions) {
     if (action.op === 'finish') {
       const entry = entryNodes.get(action.id);
       if (entry?.controller) {
-        entry.controller.finish();
+        // 想完了就收起来，想看再点开。
+        entry.controller.finish({ open: false });
         entry.controller = null;
         continue;
       }
@@ -236,6 +239,31 @@ function stickToBottom(force = false) {
 /* 流式 Markdown：按节流重绘，别每个 token 都跑一遍 marked。 */
 const MARKDOWN_REDRAW_MS = 70;
 
+/** 离屏渲染用：和 stream 内部同一套 doc / emit。 */
+const renderCtx = { doc: document, emit: handleAction };
+
+/**
+ * 重绘一条正在流式输出的回复。
+ * stream.update 是整条换节点，而 .cm-root > * 带入场淡入，节点一换动画就重播，
+ * 流式期间看起来就是整条回复一直闪；所以只把新内容离屏渲染出来，
+ * 再按块就地打进已有节点（见 markdown-stream.js）。对不上时退回整条替换。
+ */
+function redrawMarkdown(entry, message) {
+  if (!stream) return;
+  try {
+    const box = entry.node.querySelector('.cm-md');
+    const next = textRenderer(message, renderCtx).querySelector('.cm-md');
+    if (box && next && patchMarkdown(box, next)) {
+      stickToBottom();
+      return;
+    }
+  } catch (error) {
+    console.error('流式重绘失败，改用整条替换', error);
+  }
+  entry.node = stream.update(entry.node, message);
+  stickToBottom();
+}
+
 function scheduleMarkdownRedraw(entry, message) {
   entry.dirty = message;
   if (entry.timer) return;
@@ -243,9 +271,8 @@ function scheduleMarkdownRedraw(entry, message) {
     entry.timer = null;
     const target = entry.dirty;
     entry.dirty = null;
-    if (!target || !stream) return;
-    entry.node = stream.update(entry.node, target);
-    stickToBottom();
+    if (!target) return;
+    redrawMarkdown(entry, target);
   }, MARKDOWN_REDRAW_MS);
 }
 
@@ -256,9 +283,8 @@ function flushMarkdownRedraw(entry) {
   }
   const target = entry.dirty ?? model.messages.find((item) => item.id === entry.messageId);
   entry.dirty = null;
-  if (!target || !stream) return;
-  entry.node = stream.update(entry.node, target);
-  stickToBottom();
+  if (!target) return;
+  redrawMarkdown(entry, target);
 }
 
 function renderAvatarState(kind) {
@@ -276,7 +302,13 @@ function renderAvatarState(kind) {
   const next = map[kind];
   if (!next) return;
   avatar.setState(next);
-  if (kind === 'turn.ended') setTimeout(() => avatar?.setState('idle'), 1200);
+  avatarPreview?.setState(next);
+  if (kind === 'turn.ended') {
+    setTimeout(() => {
+      avatar?.setState('idle');
+      avatarPreview?.setState('idle');
+    }, 1200);
+  }
 }
 
 /* ---------------- 窗口壳 ---------------- */
@@ -300,53 +332,7 @@ function wireShell() {
 
 /* ---------------- 会话 ---------------- */
 
-/** 就地刷新会话列表：按钮不重建，选中态才能平滑过渡，鼠标悬停也不闪。 */
-async function refreshConversations() {
-  const body = await api('/api/conversations');
-  const list = $('conv-list');
-  const conversations = sortConversations(body.conversations);
-  const seen = new Set();
-  conversations.forEach((conversation, index) => {
-    let button = convButtons.get(conversation.id);
-    if (!button) {
-      button = document.createElement('button');
-      button.type = 'button';
-      button.className = 'conv';
-      button.addEventListener('click', () => void openConversation(conversation.id));
-      convButtons.set(conversation.id, button);
-    }
-    if (button.textContent !== conversation.title) button.textContent = conversation.title;
-    button.title = `工作区：${conversation.cwd}`;
-    button.classList.toggle('is-active', conversation.id === activeConversationId);
-    seen.add(conversation.id);
-    if (list.children[index] !== button) list.insertBefore(button, list.children[index] ?? null);
-  });
-  for (const [id, button] of convButtons) {
-    if (seen.has(id)) continue;
-    button.remove();
-    convButtons.delete(id);
-  }
-  const hint = list.querySelector('.conv-empty');
-  if (conversations.length > 0) hint?.remove();
-  if (conversations.length === 0 && !hint) {
-    const empty = document.createElement('p');
-    empty.className = 'conv-empty';
-    empty.textContent = '还没有对话';
-    list.appendChild(empty);
-  }
-}
-
-/** 切换会话时标题淡入。 */
-function setTitle(text) {
-  const title = $('topbar-title');
-  if (title.textContent === text) return;
-  title.textContent = text;
-  title.classList.remove('is-swapping');
-  void title.offsetWidth; // 强制重排，让动画重新播一遍
-  title.classList.add('is-swapping');
-}
-
-/** 最近的会话在前；列表和默认打开都用这个顺序。 */
+/** 最近的会话在前；启动时按这个顺序打开最近一条。 */
 function sortConversations(conversations) {
   return [...conversations].sort((a, b) => String(b.createdAt ?? '').localeCompare(String(a.createdAt ?? '')));
 }
@@ -354,8 +340,6 @@ function sortConversations(conversations) {
 async function openConversation(id) {
   activeConversationId = id;
   lastSend = null;
-  const conversation = state.conversations.find((item) => item.id === id);
-  setTitle(conversation?.title ?? '对话');
   const { events } = await api(`/api/conversations/${id}/events`);
   // 连点两个会话时，慢的那个响应不该盖掉后点的那个。
   if (activeConversationId !== id) return;
@@ -373,7 +357,6 @@ async function openConversation(id) {
   const started = events.findLastIndex((event) => event.kind === 'turn.started');
   const ended = events.findLastIndex((event) => event.kind === 'turn.ended');
   setRunning(started > ended);
-  await refreshConversations();
 }
 
 async function newConversation() {
@@ -468,46 +451,116 @@ function connectEvents() {
 
 /* ---------------- 设置 ---------------- */
 
-function mountAvatar(presetId) {
-  if (avatar) avatar.destroy();
-  $('avatar').innerHTML = '';
-  avatar = mountBlobMark($('avatar'), { preset: presetId in AVATAR_PRESETS ? presetId : 'classic', size: 56 });
+/** 当前形象：形状 + 颜色。旧设置只存了 preset，按 preset 还原。 */
+function avatarLook() {
+  const saved = state.settings.avatar ?? {};
+  const preset = AVATAR_PRESETS[saved.preset] ?? AVATAR_PRESETS.classic;
+  return {
+    shape: SHAPE_OPTIONS.some((option) => option.id === saved.shape) ? saved.shape : preset.shape,
+    color: COLOR_OPTIONS.some((option) => option.id === saved.color) ? saved.color : preset.color,
+  };
 }
 
-/** 预设网格只建一次，之后就地切换选中态：边框颜色能过渡，键盘焦点也不会丢。 */
-function renderPresetGrid() {
-  const grid = $('preset-grid');
-  if (grid.childElementCount === 0) {
-    for (const [id, preset] of Object.entries(AVATAR_PRESETS)) {
-      const button = document.createElement('button');
-      button.type = 'button';
-      button.className = 'preset';
-      button.dataset.preset = id;
-      button.textContent = preset.labelZh;
-      button.title = preset.descriptionZh;
-      button.addEventListener('click', () => void choosePreset(id));
-      grid.appendChild(button);
-    }
-  }
-  for (const button of grid.children) {
-    button.classList.toggle('is-active', button.dataset.preset === state.settings.avatar?.preset);
-  }
+function mountAvatar() {
+  if (avatar) avatar.destroy();
+  $('avatar').innerHTML = '';
+  avatar = mountBlobMark($('avatar'), { ...avatarLook(), size: 132 });
+}
+
+/** 把形状、颜色落到所有形象上：左栏、设置里的预览、形状缩略图。 */
+function applyLook(look) {
+  state.settings.avatar = look;
+  avatar?.setShape(look.shape);
+  avatar?.setColor(look.color);
+  avatarPreview?.setShape(look.shape);
+  avatarPreview?.setColor(look.color);
+  for (const mark of shapeMarks.values()) mark.setColor(look.color);
+  syncAvatarPicker();
 }
 
 /** 先换形象再落库；落库失败就换回去，不让界面和设置分家。 */
-async function choosePreset(id) {
-  if (id === state.settings.avatar?.preset) return;
-  const previous = state.settings.avatar?.preset ?? 'classic';
-  state.settings.avatar = { preset: id };
-  renderPresetGrid();
-  mountAvatar(id);
+async function chooseLook(patch) {
+  const previous = avatarLook();
+  const next = { ...previous, ...patch };
+  if (next.shape === previous.shape && next.color === previous.color) return;
+  applyLook(next);
   try {
-    await api('/api/settings', { method: 'PUT', body: JSON.stringify({ avatar: { preset: id } }) });
+    await api('/api/settings', { method: 'PUT', body: JSON.stringify({ avatar: next }) });
   } catch (error) {
-    state.settings.avatar = { preset: previous };
-    renderPresetGrid();
-    mountAvatar(previous);
+    applyLook(previous);
     notify(`切换形象失败：${error.message}`, { tone: 'fail' });
+  }
+}
+
+/** 设置里放大的当前形象：和左栏是同一个形象，跟着事件换状态。 */
+function syncAvatarPreview() {
+  const { shape, color } = avatarLook();
+  if (avatarPreview) {
+    avatarPreview.setShape(shape);
+    avatarPreview.setColor(color);
+    return;
+  }
+  avatarPreview = mountBlobMark($('avatar-preview'), { shape, color, size: 168, interactive: false, ariaLabel: '当前形象' });
+}
+
+/** 形状和色板只建一次，之后就地切换选中态：边框能过渡，键盘焦点也不会丢。 */
+function renderAvatarPicker() {
+  const shapeGrid = $('shape-grid');
+  if (shapeGrid.childElementCount === 0) {
+    const { color } = avatarLook();
+    for (const option of SHAPE_OPTIONS) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'shape-option';
+      button.dataset.shape = option.id;
+      button.setAttribute('role', 'radio');
+      button.title = option.label;
+      button.setAttribute('aria-label', option.label);
+      button.addEventListener('click', () => void chooseLook({ shape: option.id }));
+      // 缩略图是静态帧、装饰性的：可点的是外面的按钮，名字也由按钮给出
+      const mark = mountBlobMark(button, {
+        shape: option.id,
+        color,
+        size: 36,
+        reducedMotion: true,
+        interactive: false,
+        followPointer: false,
+      });
+      mark.element.setAttribute('aria-hidden', 'true');
+      shapeMarks.set(option.id, mark);
+      shapeGrid.appendChild(button);
+    }
+  }
+  const colorGrid = $('color-grid');
+  if (colorGrid.childElementCount === 0) {
+    for (const option of COLOR_OPTIONS) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'color-option';
+      button.dataset.color = option.id;
+      button.style.setProperty('--swatch', option.hex);
+      button.setAttribute('role', 'radio');
+      button.title = option.label;
+      button.setAttribute('aria-label', option.label);
+      button.addEventListener('click', () => void chooseLook({ color: option.id }));
+      colorGrid.appendChild(button);
+    }
+  }
+  syncAvatarPicker();
+  syncAvatarPreview();
+}
+
+function syncAvatarPicker() {
+  const { shape, color } = avatarLook();
+  for (const button of $('shape-grid').children) {
+    const active = button.dataset.shape === shape;
+    button.classList.toggle('is-active', active);
+    button.setAttribute('aria-checked', String(active));
+  }
+  for (const button of $('color-grid').children) {
+    const active = button.dataset.color === color;
+    button.classList.toggle('is-active', active);
+    button.setAttribute('aria-checked', String(active));
   }
 }
 
@@ -752,7 +805,7 @@ function applyTheme(theme) {
   }
 }
 
-/** 打开设置：整窗淡入，焦点落到当前页签上。 */
+/** 打开设置：弹框淡入，焦点落到当前页签上。 */
 function openSettings(pane = 'general') {
   const view = $('settings-modal');
   clearTimeout(settingsTimer);
@@ -762,7 +815,7 @@ function openSettings(pane = 'general') {
   view.classList.add('is-entering');
   view.dataset.theme = state.settings.theme;
   activatePane(pane);
-  renderPresetGrid();
+  renderAvatarPicker();
   void loadModelCatalog();
   document.querySelector('.settings-sidebar .nav-item.is-active')?.focus();
 }
@@ -787,6 +840,16 @@ function closeSettings() {
 function wireSettings() {
   $('open-settings').addEventListener('click', () => openSettings());
   $('close-settings').addEventListener('click', closeSettings);
+  // 点遮罩空白处关闭；按下和松开都在遮罩上才算，在弹框里拖出来的不算
+  const modal = $('settings-modal');
+  let pressOnBackdrop = false;
+  modal.addEventListener('pointerdown', (event) => {
+    pressOnBackdrop = event.target === modal;
+  });
+  modal.addEventListener('pointerup', (event) => {
+    if (pressOnBackdrop && event.target === modal) closeSettings();
+    pressOnBackdrop = false;
+  });
   document.addEventListener('keydown', (event) => {
     if (event.key !== 'Escape' || $('settings-modal').hidden) return;
     // 焦点不在触发器上时（点了菜单空白处），Esc 也要能关掉菜单
@@ -794,7 +857,10 @@ function wireSettings() {
     else closeSettings();
   });
   for (const nav of document.querySelectorAll('.settings-sidebar .nav-item')) {
-    nav.addEventListener('click', () => activatePane(nav.dataset.pane));
+    nav.addEventListener('click', () => {
+      activatePane(nav.dataset.pane);
+      nav.focus();
+    });
   }
   for (const button of document.querySelectorAll('#theme-seg .seg-item')) {
     button.addEventListener('click', async () => {
@@ -827,7 +893,10 @@ function wireSettings() {
       notify('当前环境不支持选择目录', { tone: 'warn' });
       return;
     }
-    const picked = await window.clawShell.chooseDirectory();
+    const picked = await window.clawShell.chooseDirectory({
+      title: '选择工作区目录',
+      defaultPath: state.workspace || undefined,
+    });
     if (!picked) return;
     try {
       await api('/api/settings', { method: 'PUT', body: JSON.stringify({ workspace: picked }) });
@@ -839,6 +908,16 @@ function wireSettings() {
       notify('工作区已切换，并在新目录开了对话');
     } catch (error) {
       notify(`切换工作区失败：${error.message}`, { tone: 'fail' });
+    }
+  });
+  $('rerun-setup').addEventListener('click', async () => {
+    if (!window.confirm('重新运行初始化配置？历史对话与记忆会保留。')) return;
+    try {
+      await api('/api/setup/reset', { method: 'POST' });
+      closeSettings();
+      location.reload();
+    } catch (error) {
+      notify(`无法重新初始化：${error.message}`, { tone: 'fail' });
     }
   });
 }
@@ -856,6 +935,13 @@ function syncSettingsControls() {
   $('workspace-path').textContent = state.workspace ?? '—';
   $('about-version').textContent = state.version ?? '—';
   $('about-runtime').textContent = state.mock ? 'mock runtime' : 'DeepSeek Harness';
+  const dshRoot = state.runtime?.installRoot || state.settings?.dsh?.installRoot || '';
+  const dshProfile = state.runtime?.profile || state.settings?.dsh?.profile || '';
+  $('about-dsh-root').textContent = state.mock && !dshRoot ? 'mock runtime（未使用）' : (dshRoot || '—');
+  $('about-dsh-root').title = dshRoot;
+  $('about-dsh-profile').textContent = dshProfile || '—';
+  $('about-data-dir').textContent = state.setup?.dataDir ?? '—';
+  $('about-data-dir').title = state.setup?.dataDir ?? '';
   // 账号凭据归 DSH 管：能读到模型目录就是已登录，读不到就是没配好。
   $('account-status').textContent = state.mock ? '模拟运行时' : state.settings.model ? '已登录' : '未配置';
 }
@@ -1199,18 +1285,340 @@ function rebuildPromptRail() {
   }
 }
 
+/* ---------------- 首次启动引导 ---------------- */
+
+function setupTone(id, text, tone = '') {
+  const node = $(id);
+  if (!node) return;
+  node.textContent = text;
+  node.classList.remove('is-ok', 'is-warn', 'is-fail');
+  if (tone) node.classList.add(`is-${tone}`);
+}
+
+function setupError(message = '') {
+  const node = $('setup-error');
+  if (!node) return;
+  node.hidden = !message;
+  node.textContent = message;
+}
+
+function setupModelRows(providers) {
+  const rows = [];
+  for (const provider of providers ?? []) {
+    for (const entry of provider.models ?? []) {
+      rows.push({
+        provider: provider.provider,
+        id: entry.id,
+        label: entry.name ?? entry.id,
+        group: provider.name ?? provider.provider,
+      });
+    }
+  }
+  return rows;
+}
+
+function setupFillModelSelect(rows, current) {
+  const select = $('setup-model');
+  const previous = select.value;
+  select.replaceChildren();
+  const auto = document.createElement('option');
+  auto.value = '';
+  auto.textContent = '自动选择（优先 deepseek-flash）';
+  select.appendChild(auto);
+  for (const row of rows) {
+    const option = document.createElement('option');
+    option.value = JSON.stringify({ provider: row.provider, id: row.id });
+    option.textContent = `${row.group} · ${row.label} (${row.id})`;
+    select.appendChild(option);
+  }
+  const saved = current ? JSON.stringify({ provider: current.provider, id: current.id }) : '';
+  select.value = '';
+  for (const value of [previous, saved]) {
+    if (value && [...select.options].some((option) => option.value === value)) {
+      select.value = value;
+      break;
+    }
+  }
+  select.disabled = rows.length === 0;
+  return select.value;
+}
+
+function setupResetModelSelect(label = '请先检测并读取模型') {
+  const select = $('setup-model');
+  select.replaceChildren();
+  const option = document.createElement('option');
+  option.value = '';
+  option.textContent = label;
+  select.appendChild(option);
+  select.disabled = true;
+  select.value = '';
+}
+
+function setupProfileHint(payload, profileName) {
+  const name = String(profileName ?? '').trim();
+  if (!payload?.detected?.length) {
+    setupTone('setup-probe-status', '先指定 DSH 安装目录，再检测 profile 和模型');
+    return;
+  }
+  if (!name) {
+    setupTone('setup-probe-status', '请填写 DSH profile 名称', 'warn');
+    return;
+  }
+  const profile = (payload.profiles ?? []).find((item) => item.name === name);
+  if (!profile) {
+    setupTone('setup-probe-status', `未找到 profile "${name}"；请填写已准备好的 profile，或先安装 profile`, 'warn');
+    return;
+  }
+  if (!profile.ready) {
+    setupTone('setup-probe-status', profile.error ?? `Profile "${name}" 尚未就绪`, 'warn');
+    return;
+  }
+  setupTone('setup-probe-status', `Profile "${name}" 已就绪，可点击“检测并读取模型”校验连接`, 'ok');
+}
+
+async function wireSetup(initialState) {
+  const settings = initialState.settings ?? {};
+  const setupInfo = initialState.setup ?? {};
+  document.querySelector('.workspace').hidden = true;
+  $('setup-screen').hidden = false;
+  $('setup-data-dir').textContent = setupInfo.dataDir ?? '—';
+  $('setup-workspace').value = settings.workspace ?? '';
+  $('setup-self-feedback').checked = settings.selfFeedback?.enabled !== false;
+
+  let theme = settings.theme === 'light' ? 'light' : 'dark';
+  let permission = settings.permission === 'never' ? 'never' : 'ask';
+  let detection = null;
+  let latestModels = [];
+  let probeSeq = 0;
+  let setupBusy = false;
+
+  const paintSeg = (selector, key, value) => {
+    for (const button of document.querySelectorAll(`${selector} .seg-item`)) {
+      button.setAttribute('aria-checked', String(button.dataset[key] === value));
+    }
+  };
+  const applyTheme = (next) => {
+    if (next !== 'light' && next !== 'dark') return;
+    theme = next;
+    $('app').dataset.theme = theme;
+    paintSeg('#setup-theme-seg', 'theme', theme);
+  };
+  const applyPermission = (next) => {
+    if (next !== 'ask' && next !== 'never') return;
+    permission = next;
+    paintSeg('#setup-permission-seg', 'permission', permission);
+  };
+  applyTheme(theme);
+  applyPermission(permission);
+
+  const canBrowse = Boolean(window.clawShell?.chooseDirectory);
+  $('setup-dsh-browse').hidden = !canBrowse;
+  $('setup-workspace-browse').hidden = !canBrowse;
+
+  const populateProfiles = (profiles) => {
+    const datalist = $('setup-profile-list');
+    datalist.replaceChildren();
+    for (const profile of profiles ?? []) {
+      const option = document.createElement('option');
+      option.value = profile.name;
+      option.label = profile.ready ? 'runtime 已就绪' : (profile.error ?? '未就绪');
+      datalist.appendChild(option);
+    }
+  };
+
+  const invalidateProbe = (message = '') => {
+    probeSeq += 1;
+    latestModels = [];
+    setupResetModelSelect('请重新检测并读取模型');
+    $('setup-probe').disabled = false;
+    setupTone('setup-model-status', '检测成功后会列出可用模型；保留「自动选择」则由程序优先选择 deepseek-flash。');
+    if (message) setupTone('setup-probe-status', message);
+  };
+
+  const applyDetection = (payload, { initial = false } = {}) => {
+    detection = payload;
+    populateProfiles(payload.profiles);
+    const root = payload.defaults?.installRoot ?? '';
+    if (root) $('setup-dsh-root').value = root;
+    else if (initial) $('setup-dsh-root').value = '';
+    if (payload.defaults?.profile) $('setup-profile').value = payload.defaults.profile;
+    if ((initial || !$('setup-workspace').value.trim()) && payload.defaults?.workspace) {
+      $('setup-workspace').value = payload.defaults.workspace;
+    }
+    const detected = payload.detected ?? [];
+    if (detected.length > 0) {
+      const extra = detected.length > 1 ? `（另发现 ${detected.length - 1} 个）` : '';
+      const warnings = detected[0].warnings?.length ? `；注意：${detected[0].warnings.join('；')}` : '';
+      setupTone('setup-detect-status', `已自动检测到 DSH：${detected[0].root}${extra}${warnings}`, 'ok');
+    } else {
+      setupTone('setup-detect-status', '未自动检测到 DSH，请手动填写安装目录（包含 DeepSeek Harness.exe）', 'warn');
+    }
+    latestModels = [];
+    setupResetModelSelect('请先检测并读取模型');
+    setupTone('setup-model-status', '检测成功后会列出可用模型；保留「自动选择」则由程序优先选择 deepseek-flash。');
+    setupProfileHint(payload, $('setup-profile').value.trim());
+  };
+
+  const detect = async ({ initial = false } = {}) => {
+    $('setup-detect').disabled = true;
+    if (!initial) setupTone('setup-detect-status', '正在检测 DSH…');
+    setupError('');
+    try {
+      const payload = await api('/api/setup/detect');
+      applyDetection(payload, { initial });
+    } catch (error) {
+      setupTone('setup-detect-status', `检测失败：${error.message}`, 'fail');
+      setupError(`读取初始化配置失败：${error.message}`);
+    } finally {
+      $('setup-detect').disabled = false;
+    }
+  };
+
+  const probe = async () => {
+    const installRoot = $('setup-dsh-root').value.trim();
+    const profile = $('setup-profile').value.trim();
+    if (!installRoot) {
+      setupError('请填写或选择 DSH 安装目录');
+      setupTone('setup-probe-status', '请先填写 DSH 安装目录', 'warn');
+      return;
+    }
+    if (!profile) {
+      setupError('请填写 DSH profile 名称');
+      setupTone('setup-probe-status', '请填写 DSH profile 名称', 'warn');
+      return;
+    }
+    const seq = ++probeSeq;
+    setupError('');
+    $('setup-probe').disabled = true;
+    setupTone('setup-probe-status', '正在启动 DSH 并读取模型…');
+    $('setup-model').disabled = true;
+    try {
+      const result = await api('/api/setup/probe', {
+        method: 'POST',
+        body: JSON.stringify({ installRoot, profile }),
+      });
+      if (seq !== probeSeq) return;
+      latestModels = setupModelRows(result.providers);
+      const selected = setupFillModelSelect(latestModels, settings.model);
+      if (latestModels.length > 0) {
+        setupTone('setup-probe-status', `连接成功，读取到 ${latestModels.length} 个模型`, 'ok');
+        setupTone('setup-model-status', selected
+          ? '已读取模型，可修改默认值；也可以保留「自动选择」。'
+          : '已读取模型；保留「自动选择」将由程序按优先级选择。');
+      } else {
+        setupTone('setup-probe-status', '连接成功，但没有读取到模型；完成初始化后可在「设置 → 连接」重试', 'warn');
+        setupTone('setup-model-status', '当前没有可选模型，将使用自动选择。', 'warn');
+      }
+    } catch (error) {
+      if (seq !== probeSeq) return;
+      latestModels = [];
+      setupResetModelSelect('检测失败，请修正后重试');
+      setupError(`检测失败：${error.message}`);
+      setupTone('setup-probe-status', `检测失败：${error.message}`, 'fail');
+    } finally {
+      if (seq === probeSeq) $('setup-probe').disabled = false;
+    }
+  };
+
+  const complete = async () => {
+    if (setupBusy) return;
+    const installRoot = $('setup-dsh-root').value.trim();
+    const profile = $('setup-profile').value.trim();
+    const workspace = $('setup-workspace').value.trim();
+    if (!installRoot || !profile || !workspace) {
+      setupError('请填写 DSH 安装目录、profile 和工作区');
+      return;
+    }
+    const payload = {
+      installRoot,
+      profile,
+      workspace,
+      theme,
+      permission,
+      selfFeedback: { enabled: $('setup-self-feedback').checked },
+    };
+    const modelValue = $('setup-model').value;
+    if (modelValue) {
+      try {
+        payload.model = JSON.parse(modelValue);
+      } catch {
+        // 模型值来自本页选项；解析失败就交给服务端自动选择。
+      }
+    }
+    setupBusy = true;
+    setupError('');
+    const button = $('setup-complete');
+    button.disabled = true;
+    button.textContent = '正在初始化…';
+    try {
+      await api('/api/setup/complete', { method: 'POST', body: JSON.stringify(payload) });
+      location.reload();
+    } catch (error) {
+      setupBusy = false;
+      button.disabled = false;
+      button.textContent = '完成初始化';
+      setupError(`初始化失败：${error.message}`);
+    }
+  };
+
+  for (const button of document.querySelectorAll('#setup-theme-seg .seg-item')) {
+    button.addEventListener('click', () => applyTheme(button.dataset.theme));
+  }
+  for (const button of document.querySelectorAll('#setup-permission-seg .seg-item')) {
+    button.addEventListener('click', () => applyPermission(button.dataset.permission));
+  }
+  $('setup-dsh-browse').addEventListener('click', async () => {
+    const picked = await window.clawShell.chooseDirectory({
+      title: '选择 DSH 安装目录',
+      defaultPath: $('setup-dsh-root').value.trim() || undefined,
+    });
+    if (!picked) return;
+    $('setup-dsh-root').value = picked;
+    invalidateProbe('安装目录已修改，请重新检测并读取模型');
+    setupTone('setup-detect-status', '路径已手动修改，点击“检测并读取模型”校验', '');
+    setupProfileHint(detection, $('setup-profile').value.trim());
+  });
+  $('setup-workspace-browse').addEventListener('click', async () => {
+    const picked = await window.clawShell.chooseDirectory({
+      title: '选择工作区目录',
+      defaultPath: $('setup-workspace').value.trim() || undefined,
+    });
+    if (picked) $('setup-workspace').value = picked;
+  });
+  $('setup-dsh-root').addEventListener('input', () => {
+    invalidateProbe('安装目录已修改，请重新检测并读取模型');
+    setupTone('setup-detect-status', '路径已手动修改，点击“检测并读取模型”校验');
+    setupProfileHint(detection, $('setup-profile').value.trim());
+  });
+  $('setup-profile').addEventListener('input', () => {
+    invalidateProbe('Profile 已修改，请重新检测并读取模型');
+    setupProfileHint(detection, $('setup-profile').value.trim());
+  });
+  $('setup-detect').addEventListener('click', () => void detect());
+  $('setup-probe').addEventListener('click', () => void probe());
+  $('setup-complete').addEventListener('click', () => void complete());
+
+  await detect({ initial: true });
+  if (setupInfo.startupError) setupError(`上次启动失败：${setupInfo.startupError}`);
+}
+
 /* ---------------- 启动 ---------------- */
 
 async function boot() {
   if (new URLSearchParams(location.search).has('still')) document.documentElement.classList.add('still');
   state = await api('/api/state');
+  if (state.setup?.required) {
+    $('app').dataset.theme = state.settings?.theme === 'light' ? 'light' : 'dark';
+    wireShell();
+    await wireSetup(state);
+    return;
+  }
   syncSettingsControls();
-  mountAvatar(state.settings.avatar?.preset ?? 'classic');
+  mountAvatar();
   wireSettings();
   wireShell();
   ensureStream();
   syncEmpty();
-  await refreshConversations();
   const first = sortConversations(state.conversations)[0];
   if (first) await openConversation(first.id);
   if (!new URLSearchParams(location.search).has('noevents')) connectEvents();
@@ -1219,7 +1627,6 @@ async function boot() {
     openSettings(new URLSearchParams(location.search).get('pane') ?? 'general');
   }
 
-  $('new-chat').addEventListener('click', () => void newConversation());
   $('composer').addEventListener('submit', (event) => {
     event.preventDefault();
     if (activeTurn) {

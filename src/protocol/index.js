@@ -73,6 +73,7 @@ export function buildExecute({
   approvalPolicy,
   afterTurn,
   attachments,
+  context,
 }) {
   return {
     v: PROTOCOL_VERSION,
@@ -86,6 +87,7 @@ export function buildExecute({
     ...(approvalPolicy ? { approval_policy: approvalPolicy } : {}),
     ...(afterTurn?.prompt ? { after_turn: { prompt: afterTurn.prompt } } : {}),
     ...(attachments?.length ? { attachments } : {}),
+    ...(context ? { context } : {}),
   };
 }
 

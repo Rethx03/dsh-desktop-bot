@@ -6,9 +6,10 @@
  *   normal | resume_rejected | crash | slow | approval | silent | bad_frame | no_ready
  */
 import { createInterface } from 'node:readline';
-import { existsSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
 
 const mode = process.env.MOCK_MODE ?? 'normal';
+const commandLog = process.env.MOCK_COMMAND_LOG ?? '';
 const write = (frame) => process.stdout.write(`${JSON.stringify(frame)}\n`);
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -302,6 +303,13 @@ rl.on('line', (line) => {
   } catch {
     write({ v: 1, type: 'protocol_error', code: 'CLAW_INVALID_COMMAND', message: 'bad json' });
     return;
+  }
+  if (commandLog) {
+    try {
+      appendFileSync(commandLog, `${JSON.stringify(command)}\n`, 'utf8');
+    } catch {
+      /* 测试记录失败不影响协议行为 */
+    }
   }
   switch (command.type) {
     case 'execute':

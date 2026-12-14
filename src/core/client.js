@@ -258,12 +258,16 @@ export class RuntimeClient {
     approvalPolicy = null,
     afterTurn = null,
     attachments = null,
+    context = null,
     turnTimeoutMs = 0,
   }) {
     if (!this.isAlive) throw Object.assign(new Error('runtime is not ready'), { code: ERROR_CODES.RUNTIME_EXIT });
     if (this.#active) throw Object.assign(new Error('runtime is busy'), { code: ERROR_CODES.BUSY });
     if (!sessionId) throw new Error('execute requires sessionId (Claw 生成并持有)');
-    if (typeof prompt !== 'string' || prompt.trim() === '') throw new Error('execute requires a non-empty prompt');
+    const hasAttachments = Array.isArray(attachments) && attachments.length > 0;
+    if (typeof prompt !== 'string' || (prompt.trim() === '' && !hasAttachments)) {
+      throw new Error('execute requires a non-empty prompt or attachments');
+    }
 
     const requestId = nextRequestId();
     const events = [];
@@ -320,6 +324,7 @@ export class RuntimeClient {
       approvalPolicy,
       afterTurn,
       attachments,
+      context,
     });
     if (!this.send(command)) {
       finish({

@@ -10,7 +10,7 @@ Claw 核心与 `claw-runtime`（跑在 DSH profile 里的插件）之间唯一�
 
 | type | 字段 | 说明 |
 |---|---|---|
-| `ready` | `v, runtime, protocol_version, capabilities{session_resume,session_cancel,approval}` | 握手完成，可以接命令 |
+| `ready` | `v, runtime, protocol_version, capabilities{session_resume,session_cancel,approval,questions?,context?}` | 握手完成，可以接命令 |
 | `session` | `request_id, session_id, resumed` | 会话已建立/恢复；**必须先于该请求的任何内容帧** |
 | `text` | `request_id, content` | 助手文本增量 |
 | `thinking` | `request_id, content` | 推理增量 |
@@ -37,12 +37,27 @@ Claw 核心与 `claw-runtime`（跑在 DSH profile 里的插件）之间唯一�
 
 | type | 字段 | 说明 |
 |---|---|---|
-| `execute` | `v, type, request_id, session_id, cwd, prompt, model?{provider,id}, reasoning_effort?, approval_policy?, attachments?[]{kind,name,mediaType,data,url?}` | `session_id` 由 **Claw 生成**；runtime 依存在与否决定 create / resume。`attachments[].data` 是裸 base64（发 runtime）；`url` 是宿主落盘后的回读地址（只用于 turn.started 事件与 UI 展示）；image 走 `ctx.attachments.saveImage`，file 走 `admitEncodedFile` |
+| `execute` | `v, type, request_id, session_id, cwd, prompt, model?{provider,id}, reasoning_effort?, approval_policy?, attachments?[]{kind,name,mediaType,data,url?}, context?{version?,identity,state,handoff?,recall?}` | `session_id` 由 **Claw 生成**；runtime 依存在与否决定 create / resume。`prompt` 仅在 `attachments` 非空时允许为空字符串。`attachments[].data` 是裸 base64（发 runtime）；`url` 是宿主落盘后的回读地址（只用于 turn.started 事件与 UI 展示）；image 走 `ctx.attachments.saveImage`，file 走 `admitEncodedFile`。`context` 见下 |
 | `cancel` | `v, type, request_id` | 只中止模型推进，不回滚已执行工具 |
 | `approval_reply` | `v, type, approval_id, decision` | `allow ∈ allow / allow_session / deny` |
 | `question_reply` | `v, type, ask_id, answers[]{id, selected[], custom?}或 null` | null 表示用户未回答，runtime 交给下一个应答者 |
 | `models` | `v, type` | 请求模型目录 |
 | `shutdown` | `v, type` | 优雅退出 |
+
+### 2.1 上下文包（可选）
+
+`execute.context` 是 Claw 注入 DSH 的上下文，不改变会话归属：
+
+- `identity`：稳定的身份/规则，runtime 注册到 DSH 的 system prompt section；
+- `state`：当前状态与核心记忆，runtime 注册为动态 runtime context（变化才追加，压缩后重注入）；
+- `handoff`：上一段 episode 的交接摘要，只在新 episode 第一次请求时出现；
+- `recall`：本轮按当前用户消息检索到的长期记忆；
+- `version`：上下文包版本（审计用）。
+
+`handoff` 和 `recall` 作为一条 sourced 的 user-role 上下文消息在本轮 pre-step 前注入，不作为用户正文，
+也不混入 system prompt。旧宿主不发该字段时 runtime 保持兼容。
+
+`capabilities.context = true` 表示 runtime 已注册上述提示词注入。
 
 ## 3. 时序规则（核心侧必须实现的）
 
@@ -76,9 +91,11 @@ Claw 核心与 `claw-runtime`（跑在 DSH profile 里的插件）之间唯一�
 | `protocol_error` | `run.failed` |
 
 核心另外自产 `turn.summary`（轮次结束前的统计卡：耗时 / 工具次数 / token / 产物清单），
-不属于线协议，但同样落盘、同样参与回放。
+不属于线协议，但同样落盘、同样参与回放。`memory.updated` 是核心推送的记忆变化信号，
+不落事件日志（当前 UI 没有记忆面板，保留给调试/未来扩展）。
 
-自发反馈（after_turn）的结果不进入消息流，也不存记忆；UI 只在状态栏短暂提示。
+自发反馈（after_turn）的结果不进入消息流；非「无」的观察会被 Claw 写入会话级 `note` 记忆，
+同时仍在 UI 状态栏短暂提示。
 
 UI 只订阅右列；换内核时右列不变。
 

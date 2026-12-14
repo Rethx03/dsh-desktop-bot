@@ -162,3 +162,22 @@ test('错误码是稳定契约', () => {
   assert.equal(ERROR_CODES.MISSING_RESULT, 'CLAW_MISSING_RESULT');
   assert.equal(ERROR_CODES.RESUME_REJECTED, 'CLAW_RESUME_REJECTED');
 });
+
+test('execute 携带 Claw 上下文包（identity/state/handoff/recall）', () => {
+  const context = {
+    version: 'v1',
+    identity: '你是 Claw',
+    state: '当前目标：整理日程',
+    handoff: null,
+    recall: '<claw-memory>...</claw-memory>',
+  };
+  const command = buildExecute({
+    requestId: 'r',
+    sessionId: 's',
+    cwd: 'C:\\w',
+    prompt: '继续',
+    context,
+  });
+  assert.deepEqual(command.context, context);
+  assert.equal('context' in buildExecute({ requestId: 'r', sessionId: 's', cwd: 'C:\\w', prompt: 'p' }), false);
+});

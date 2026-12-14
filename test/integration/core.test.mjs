@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -362,6 +362,144 @@ test('runtime 在回合开始前退出：自动重启并原样重发一次', asy
   assert.equal(events.filter((event) => event.kind === 'turn.ended').length, 1);
   assert.ok(events.some((event) => event.kind === 'runtime.ready'), '重启后应重新 ready');
 });
+
+test('记忆与上下文：身份、核心记忆、本轮召回进入 execute.context', async (t) => {
+  const logDir = await mkdtemp(path.join(os.tmpdir(), 'claw-commands-'));
+  t.after(() => rm(logDir, { recursive: true, force: true }));
+  const logPath = path.join(logDir, 'commands.jsonl');
+  const { core } = await makeCore(t, { env: { MOCK_COMMAND_LOG: logPath } });
+
+  const coreFact = await core.remember({ text: '用户喜欢喝乌龙茶', kind: 'preference', scope: 'user', pinned: true });
+  const recallFact = await core.remember({ text: '用户上周买了紫砂壶', kind: 'fact', scope: 'user' });
+  const conversation = await core.createConversation({ cwd: process.cwd() });
+  const events = collector(core);
+
+  const outcome = await core.send(conversation.id, '我的紫砂壶怎么样').result;
+  assert.equal(outcome.ok, true);
+
+  const commands = await readCommandLog(logPath);
+  assert.equal(commands.length, 1);
+  const { context } = commands[0];
+  assert.ok(context, 'execute 必须带 context');
+  assert.match(context.identity, /Claw/);
+  assert.match(context.state, /乌龙茶/);
+  assert.match(context.recall, /紫砂壶/);
+
+  const started = events.find((event) => event.kind === 'turn.started');
+  assert.match(started.episodeId, /^ep-/);
+  assert.ok(started.contextManifest.memoryIds.includes(coreFact.id));
+  assert.ok(started.contextManifest.memoryIds.includes(recallFact.id));
+});
+
+test('episode 达到 maxTurns 后在下一轮前轮转，并注入交接摘要', async (t) => {
+  const logDir = await mkdtemp(path.join(os.tmpdir(), 'claw-commands-'));
+  t.after(() => rm(logDir, { recursive: true, force: true }));
+  const logPath = path.join(logDir, 'commands.jsonl');
+  const { core } = await makeCore(t, {
+    env: { MOCK_COMMAND_LOG: logPath },
+    coreOptions: { rotationPolicy: { maxTurns: 2, idleMs: 24 * 60 * 60 * 1000 } },
+  });
+
+  const conversation = await core.createConversation({ cwd: process.cwd() });
+  const first = await core.send(conversation.id, '第一件事').result;
+  const second = await core.send(conversation.id, '第二件事').result;
+  const third = await core.send(conversation.id, '第三件事').result;
+
+  assert.equal(first.sessionId, second.sessionId);
+  assert.notEqual(third.sessionId, second.sessionId, '超过 maxTurns 后应换 DSH session');
+  assert.ok(third.handoffFrom, '结果应标明从哪段 episode 交接');
+
+  const after = core.getConversation(conversation.id);
+  assert.equal(after.episodes.length, 2);
+  assert.equal(after.episodes[0].status, 'closed');
+  assert.match(after.episodes[0].summary, /第一件事/);
+  assert.equal(after.episodes[1].handoffFrom, after.episodes[0].id);
+  assert.equal(after.sessionId, third.sessionId);
+
+  const commands = await readCommandLog(logPath);
+  assert.equal(commands.length, 3);
+  assert.equal(commands[0].session_id, first.sessionId);
+  assert.equal(commands[1].session_id, second.sessionId);
+  assert.equal(commands[2].session_id, third.sessionId);
+  assert.equal(commands[1].context.handoff, null);
+  assert.match(commands[2].context.handoff, /<claw-handoff>/);
+  assert.match(commands[2].context.handoff, /第一件事/);
+});
+
+test('显式 newEpisode 在下一轮前轮转，即使未达到阈值', async (t) => {
+  const { core } = await makeCore(t);
+  const conversation = await core.createConversation({ cwd: process.cwd() });
+  const first = await core.send(conversation.id, '一').result;
+  const second = await core.send(conversation.id, '二', { newEpisode: true }).result;
+
+  assert.notEqual(second.sessionId, first.sessionId);
+  assert.equal(core.getConversation(conversation.id).episodes.length, 2);
+  assert.equal(core.getConversation(conversation.id).episodes[0].closeReason, 'forced');
+});
+
+test('有未闭环计划时即使达到轮数阈值也不轮转', async (t) => {
+  const { core } = await makeCore(t, {
+    mode: 'rich',
+    coreOptions: { rotationPolicy: { maxTurns: 1, idleMs: 0 } },
+  });
+  const conversation = await core.createConversation({ cwd: process.cwd() });
+
+  const first = await core.send(conversation.id, '整理一下').result;
+  const second = await core.send(conversation.id, '再整理一下').result;
+  assert.equal(second.sessionId, first.sessionId);
+  assert.equal(core.getConversation(conversation.id).episodes.length, 1);
+  assert.deepEqual(core.getMemoryState(conversation.id).openLoops, ['排优先级']);
+  assert.equal(core.currentEpisode(conversation.id).boundaryReadyAt, null);
+});
+
+test('自动记忆：用户陈述与自发反馈观察入库，过期条目自动整理', async (t) => {
+  const { core } = await makeCore(t, { coreOptions: { selfFeedback: { enabled: true } } });
+  const conversation = await core.createConversation({ cwd: process.cwd() });
+  const events = collector(core);
+
+  await core.send(conversation.id, '我喜欢喝乌龙茶。').result;
+  assert.ok(events.some((event) => event.kind === 'memory.updated' && event.conversationId === conversation.id));
+  let items = core.listMemories({ conversationId: conversation.id });
+  assert.ok(items.some((item) => item.text === '用户喜欢 喝乌龙茶' && item.source === 'auto-capture'));
+  assert.ok(items.some((item) => item.kind === 'note' && item.source === 'after-turn' && item.scope === 'conversation'));
+
+  const expired = await core.remember({
+    text: '过期临时记忆',
+    scope: 'user',
+    expiresAt: '2000-01-01T00:00:00.000Z',
+  });
+  await core.send(conversation.id, '好的').result;
+
+  items = core.listMemories({ conversationId: conversation.id });
+  assert.equal(items.some((item) => item.id === expired.id), false, '过期条目自动归档，不再进入召回/核心');
+  const archived = core.listMemories({ conversationId: conversation.id, includeArchived: true });
+  assert.ok(archived.some((item) => item.id === expired.id && item.archivedAt));
+  assert.ok(core.listMemoryJournal().some((entry) => entry.reason === 'consolidate'));
+});
+
+test('核心记忆管理：编辑、归档、恢复、删除与撤销日志可达', async (t) => {
+  const { core } = await makeCore(t);
+  const item = await core.remember({ text: '用户喜欢乌龙茶', scope: 'user' });
+  const updated = await core.updateMemory(item.id, { text: '用户喜欢绿茶', pinned: true });
+  assert.equal(updated.text, '用户喜欢绿茶');
+  assert.equal(updated.pinned, true);
+
+  await core.archiveMemory(item.id);
+  assert.equal((await core.listMemories()).some((entry) => entry.id === item.id), false);
+  await core.restoreMemory(item.id);
+  assert.equal((await core.listMemories()).some((entry) => entry.id === item.id), true);
+
+  assert.equal(await core.forgetMemory(item.id), true);
+  const entry = core.listMemoryJournal()[0];
+  assert.equal(entry.reason, 'forget');
+  assert.equal(await core.undoMemoryChange(entry.id), true);
+  assert.equal(core.getMemoryItem(item.id).text, '用户喜欢绿茶');
+});
+
+async function readCommandLog(file) {
+  const raw = await readFile(file, 'utf8');
+  return raw.split('\n').filter((line) => line.trim() !== '').map((line) => JSON.parse(line));
+}
 
 async function waitForEvent(events, predicate, timeoutMs = 3_000) {
   const deadline = Date.now() + timeoutMs;

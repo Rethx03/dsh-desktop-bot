@@ -46,6 +46,23 @@ test('一轮文本：用户消息 → 流式助手消息', () => {
   assert.ok(actions.some((a) => a.op === 'push' && a.text === '你'));
 });
 
+test('思考块：思考中默认展开，结束后收起', () => {
+  const thinking = run([
+    { kind: 'turn.started', turnId: 't1', prompt: '你好' },
+    { kind: 'reasoning.delta', text: '想一下' },
+  ]).model.snapshot()[1];
+  assert.equal(thinking.done, false);
+  assert.equal(thinking.open, true, '思考中默认展开');
+
+  const finished = run([
+    { kind: 'turn.started', turnId: 't1', prompt: '你好' },
+    { kind: 'reasoning.delta', text: '想一下' },
+    { kind: 'assistant.delta', text: '好' },
+    { kind: 'turn.ended', status: 'completed', ok: true },
+  ]).model.snapshot()[1];
+  assert.equal(finished.open, false, '想完了就收起');
+});
+
 test('用户消息的附件显示在气泡内（atts：图片缩略图 + 文件标签）', () => {
   const { model } = run([
     {

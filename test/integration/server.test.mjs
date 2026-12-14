@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import http from 'node:http';
 import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, writeFile } from 'node:fs/promises';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, '..', '..');
@@ -59,6 +60,26 @@ async function getJson(base, pathName, options) {
   return body;
 }
 
+function rawRequest(url, headers = {}) {
+  return new Promise((resolve, reject) => {
+    const request = http.request(url, { method: 'GET', headers }, (response) => {
+      response.resume();
+      response.on('end', () => resolve(response.statusCode));
+    });
+    request.on('error', reject);
+    request.end();
+  });
+}
+
+test('本地 API 拒绝非回环 Host 与跨源 Origin', async (t) => {
+  const { base } = await startServer(t, { port: 8814 });
+  assert.equal(await rawRequest(`${base}/api/state`, { Host: 'evil.example' }), 403);
+  assert.equal(await rawRequest(`${base}/api/state`, { Origin: 'http://evil.example' }), 403);
+  assert.equal(await rawRequest(`${base}/api/state`, { Origin: base }), 200);
+  const state = await getJson(base, '/api/state');
+  assert.equal(state.appName, 'DSH Desktop Bot');
+});
+
 async function waitFor(base, conversationId, predicate, timeoutMs = 10_000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -74,6 +95,7 @@ test('工作台 API：建会话 → 发消息 → 事件落盘（含自发反馈
   const { base } = await startServer(t, { port: 8801 });
 
   const state = await getJson(base, '/api/state');
+  assert.equal(state.appName, 'DSH Desktop Bot');
   assert.equal(state.mock, true);
   assert.ok(state.settings.selfFeedback.enabled, '自发反馈默认开启');
   assert.ok(state.settings.model, '启动时自动选定模型');
@@ -186,7 +208,13 @@ test('工作台静态页面可加载', async (t) => {
   const page = await fetch(`${base}/`);
   assert.equal(page.status, 200);
   const html = await page.text();
-  assert.match(html, /<title>Claw<\/title>/);
+  assert.match(html, /<title>DSH Desktop Bot<\/title>/);
+  assert.match(html, /id="setup-screen"/);
+  assert.match(html, /id="setup-dsh-root"/);
+  assert.match(html, /id="setup-profile"/);
+  assert.match(html, /id="setup-workspace"/);
+  assert.match(html, /id="setup-theme-seg"/);
+  assert.match(html, /\.dsh-desktop-bot-worker/);
   const bundle = await fetch(`${base}/bundle.js`);
   assert.equal(bundle.status, 200);
   const js = await bundle.text();
@@ -219,6 +247,33 @@ test('设置跨服务重启持久化', async (t) => {
   assert.equal(state.settings.theme, 'dark');
   assert.equal(state.settings.permission, 'never');
   assert.equal(state.selfFeedback.enabled, false);
+});
+
+test('设置文件损坏时保留损坏备份并使用默认设置启动', async (t) => {
+  const dataDir = await mkdtemp(path.join(os.tmpdir(), 'claw-settings-corrupt-'));
+  t.after(() => rm(dataDir, { recursive: true, force: true }));
+  await writeFile(path.join(dataDir, 'settings.json'), '{not json', 'utf8');
+  const { base } = await startServer(t, { port: 8815, dataDir });
+  const state = await getJson(base, '/api/state');
+  assert.equal(state.settings.theme, 'dark');
+  assert.equal(state.settings.permission, 'ask');
+  const names = await readdir(dataDir);
+  assert.ok(names.some((name) => name.startsWith('settings.json.corrupt-')));
+});
+
+test('会话事件接口拒绝编码路径穿越', async (t) => {
+  const dataDir = await mkdtemp(path.join(os.tmpdir(), 'claw-events-traversal-'));
+  t.after(() => rm(dataDir, { recursive: true, force: true }));
+  await writeFile(path.join(dataDir, 'secret.jsonl'), `${JSON.stringify({ secret: true })}\n`, 'utf8');
+  const { base } = await startServer(t, { port: 8816, dataDir });
+  const { conversation } = await getJson(base, '/api/conversations', {
+    method: 'POST',
+    body: JSON.stringify({ title: 'traversal-probe' }),
+  });
+  assert.match(conversation.id, /^conv-/);
+  const response = await fetch(`${base}/api/conversations/..%2f..%2fsecret/events`);
+  assert.equal(response.status, 404);
+  assert.doesNotMatch(await response.text(), /secret/);
 });
 
 test('关闭自发反馈后，新一轮不再带 after_turn', async (t) => {
@@ -329,7 +384,7 @@ test('源码仓库里的旧会话拒绝执行（防止 agent 改源码）', asyn
   assert.match(body.error, /源码仓库/);
 });
 
-test('附件：校验类型与数量，正常附件进入 turn.started', async (t) => {
+test('附件：校验类型与数量，无文字也能发送，HTML 附件不以内联脚本回读', async (t) => {
   const { base } = await startServer(t, { port: 8811, mock: true, mockMode: 'chat' });
   const { conversation } = await getJson(base, '/api/conversations', {
     method: 'POST',
@@ -352,13 +407,18 @@ test('附件：校验类型与数量，正常附件进入 turn.started', async (
   assert.equal(tooMany.status, 413);
 
   const accepted = await turn({
-    text: '看看这个',
-    attachments: [{ kind: 'file', name: 'notes.md', mediaType: 'text/markdown', data: Buffer.from('hi').toString('base64') }],
+    attachments: [
+      { kind: 'file', name: 'notes.md', mediaType: 'text/markdown', data: Buffer.from('hi').toString('base64') },
+      { kind: 'file', name: 'evil.html', mediaType: 'text/html', data: Buffer.from('<script>alert(1)</script>').toString('base64') },
+    ],
   });
   assert.equal(accepted.status, 202);
 
   const events = await waitFor(base, conversation.id, (event) => event.kind === 'turn.ended');
+  const ended = events.find((event) => event.kind === 'turn.ended');
+  assert.equal(ended.ok, true);
   const started = events.find((event) => event.kind === 'turn.started');
+  assert.equal(started.prompt, '');
   assert.equal(started.attachments[0].kind, 'file');
   assert.equal(started.attachments[0].name, 'notes.md');
   assert.equal(started.attachments[0].size, 2);
@@ -368,5 +428,101 @@ test('附件：校验类型与数量，正常附件进入 turn.started', async (
   const stored = await fetch(`${base}${started.attachments[0].url}`);
   assert.equal(stored.status, 200);
   assert.equal(stored.headers.get('content-type'), 'text/markdown; charset=utf-8');
+  assert.equal(stored.headers.get('x-content-type-options'), 'nosniff');
   assert.equal(Buffer.from(await stored.arrayBuffer()).toString('utf8'), 'hi');
+
+  // 可执行的网页附件不能以同源 text/html 回读。
+  assert.match(started.attachments[1].url, /^\/api\/uploads\/[0-9a-f-]+\.bin$/);
+  const html = await fetch(`${base}${started.attachments[1].url}`);
+  assert.equal(html.status, 200);
+  assert.equal(html.headers.get('content-type'), 'application/octet-stream');
+  assert.equal(html.headers.get('x-content-type-options'), 'nosniff');
+});
+
+test('工作台 API：记忆可读写，且 newEpisode 强制轮换', async (t) => {
+  const { base } = await startServer(t, { port: 8812 });
+  const created = await getJson(base, '/api/memories', {
+    method: 'POST',
+    body: JSON.stringify({ text: '用户喜欢乌龙茶', kind: 'preference', scope: 'user', pinned: true }),
+  });
+  assert.match(created.memory.id, /^mem-/);
+
+  const { conversation } = await getJson(base, '/api/conversations', {
+    method: 'POST',
+    body: JSON.stringify({ title: 'memory-probe' }),
+  });
+  const listed = await getJson(base, `/api/memories?conversationId=${conversation.id}`);
+  assert.ok(listed.memories.some((item) => item.id === created.memory.id));
+  assert.ok(listed.revision >= 1);
+
+  const first = await getJson(base, '/api/turn', {
+    method: 'POST',
+    body: JSON.stringify({ conversationId: conversation.id, text: '你好' }),
+  });
+  await waitFor(base, conversation.id, (event) => event.kind === 'turn.ended' && event.turnId === first.turnId);
+
+  const firstEpisodes = await getJson(base, `/api/conversations/${conversation.id}/episodes`);
+  assert.equal(firstEpisodes.episodes.length, 1);
+  const firstSession = firstEpisodes.episodes[0].dshSessionId;
+
+  const second = await getJson(base, '/api/turn', {
+    method: 'POST',
+    body: JSON.stringify({ conversationId: conversation.id, text: '换个新工作段', newEpisode: true }),
+  });
+  await waitFor(base, conversation.id, (event) => event.kind === 'turn.ended' && event.turnId === second.turnId);
+  const secondEpisodes = await getJson(base, `/api/conversations/${conversation.id}/episodes`);
+  assert.equal(secondEpisodes.episodes.length, 2);
+  assert.notEqual(secondEpisodes.episodes[1].dshSessionId, firstSession);
+  assert.equal(secondEpisodes.episodes[0].status, 'closed');
+  assert.equal(secondEpisodes.episodes[0].closeReason, 'forced');
+  assert.equal(secondEpisodes.episodes[1].handoffFrom, secondEpisodes.episodes[0].id);
+
+  const removed = await fetch(`${base}/api/memories/${created.memory.id}`, { method: 'DELETE' });
+  assert.equal(removed.status, 200);
+  const after = await getJson(base, `/api/memories?conversationId=${conversation.id}`);
+  assert.equal(after.memories.some((item) => item.id === created.memory.id), false);
+});
+
+test('记忆管理 API：编辑、归档、恢复、删除撤销与自动整理', async (t) => {
+  const { base } = await startServer(t, { port: 8813 });
+  const created = await getJson(base, '/api/memories', {
+    method: 'POST',
+    body: JSON.stringify({ text: '用户喜欢乌龙茶', scope: 'user' }),
+  });
+  const id = created.memory.id;
+  const single = await getJson(base, `/api/memories/${id}`);
+  assert.equal(single.memory.text, '用户喜欢乌龙茶');
+
+  const patched = await getJson(base, `/api/memories/${id}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ text: '用户喜欢绿茶', pinned: true, importance: 3 }),
+  });
+  assert.equal(patched.memory.text, '用户喜欢绿茶');
+  assert.equal(patched.memory.pinned, true);
+
+  const archived = await getJson(base, `/api/memories/${id}/archive`, { method: 'POST' });
+  assert.ok(archived.memory.archivedAt);
+  const active = await getJson(base, '/api/memories');
+  assert.equal(active.memories.some((item) => item.id === id), false);
+  const all = await getJson(base, '/api/memories?includeArchived=1');
+  assert.equal(all.memories.some((item) => item.id === id), true);
+
+  await getJson(base, `/api/memories/${id}/restore`, { method: 'POST' });
+  assert.equal((await getJson(base, '/api/memories')).memories.some((item) => item.id === id), true);
+
+  await getJson(base, `/api/memories/${id}`, { method: 'DELETE' });
+  const journal = await getJson(base, '/api/memories/journal');
+  const latest = journal.entries[0];
+  assert.equal(latest.reason, 'forget');
+  await getJson(base, `/api/memories/journal/${latest.id}/undo`, { method: 'POST' });
+  assert.equal((await getJson(base, '/api/memories')).memories.find((item) => item.id === id)?.text, '用户喜欢绿茶');
+
+  await getJson(base, '/api/memories', {
+    method: 'POST',
+    body: JSON.stringify({ text: '过期记忆', scope: 'user', expiresAt: '2000-01-01T00:00:00.000Z' }),
+  });
+  const report = await getJson(base, '/api/memories/consolidate', { method: 'POST' });
+  assert.ok(report.expired >= 1);
+  const afterConsolidate = await getJson(base, '/api/memories?includeArchived=1');
+  assert.ok(afterConsolidate.memories.some((item) => item.text === '过期记忆' && item.archivedAt));
 });

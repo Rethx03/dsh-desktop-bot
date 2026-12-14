@@ -14,9 +14,10 @@ import { createApprovalBridge } from './approval-bridge.js';
 import { createQuestionBridge } from './question-bridge.js';
 import { buildUserContent, stripAttachmentTokens } from './user-content.js';
 import { agentEntry, filePathOf, isFileTool, isSubagentTool, isTodoTool, parseTodoSteps } from './tool-events.js';
+import { ContextRegistry, composeInjectedContext } from './context-injection.js';
 
 export const name = 'claw-runtime';
-export const inject = ['agents', 'sessions', 'agentDefaultModel'];
+export const inject = ['agents', 'sessions', 'agentDefaultModel', 'systemPrompt'];
 
 const PROTOCOL_VERSION = 1;
 const RUNTIME_NAME = 'claw';
@@ -98,6 +99,9 @@ class StdioServer {
     this.todoSeen = false;
     this.questions = null;
     this.offQuestions = null;
+    this.contexts = new ContextRegistry();
+    this.offIdentity = null;
+    this.offState = null;
   }
 
   log(message) {
@@ -117,6 +121,7 @@ class StdioServer {
   async start() {
     this.loaded = this.ctx.get('loader')?.await?.() ?? Promise.resolve();
     await this.loaded;
+    this.registerPromptContexts();
     this.modules = await this.loadModules();
     if (this.ctx.get('approval')) {
       this.bridge = createApprovalBridge({
@@ -144,7 +149,13 @@ class StdioServer {
       type: 'ready',
       runtime: RUNTIME_NAME,
       protocol_version: PROTOCOL_VERSION,
-      capabilities: { session_resume: true, session_cancel: true, approval: Boolean(this.bridge), questions: Boolean(this.questions) },
+      capabilities: {
+        session_resume: true,
+        session_cancel: true,
+        approval: Boolean(this.bridge),
+        questions: Boolean(this.questions),
+        context: Boolean(this.offIdentity || this.offState),
+      },
     });
     const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
     lines.on('line', (line) => {
@@ -152,6 +163,40 @@ class StdioServer {
     });
     lines.on('close', () => this.shutdown());
     this.log('ready');
+  }
+
+  /**
+   * 把 Claw 的身份和常驻状态接入 DSH 的提示词管线：
+   *   - 身份是 system section（稳定、压缩后重建）；
+   *   - 状态是动态 runtime context（变化才追加，压缩后自动重注入）。
+   * 两者都按 sessionId 读取，运行时里可同时服务多个 Claw 会话。
+   */
+  registerPromptContexts() {
+    const systemPrompt = this.ctx.get('systemPrompt');
+    if (!systemPrompt) {
+      this.log('systemPrompt service unavailable; context injection disabled');
+      return;
+    }
+    try {
+      this.offIdentity = systemPrompt.section({
+        name: 'claw:identity',
+        order: 10,
+        interpolate: false,
+        text: (assembly) => this.contexts.identityFor(assembly),
+      });
+      this.offState = systemPrompt.context({
+        name: 'claw:state',
+        order: 200,
+        interpolate: false,
+        text: (assembly) => this.contexts.stateFor(assembly),
+      });
+    } catch (error) {
+      this.log(`prompt context registration failed: ${errorFacts(error, 'CONTEXT_REGISTER_FAILED').message}`);
+      this.offIdentity?.();
+      this.offState?.();
+      this.offIdentity = null;
+      this.offState = null;
+    }
   }
 
   async loadModules() {
@@ -218,6 +263,7 @@ class StdioServer {
       this.protocolError('CLAW_INVALID_COMMAND', 'execute requires request_id, session_id, cwd and prompt or attachments', requestId);
       return;
     }
+    this.contexts.set(sessionId, command.context);
     this.busy = true;
     this.turnTools.clear();
     this.turnAgents.clear();
@@ -281,6 +327,14 @@ class StdioServer {
         offSession?.();
         offStream?.();
       };
+
+      const injectedContext = composeInjectedContext(this.contexts.get(sessionId));
+      if (injectedContext) {
+        agent.inject(this.modules.createUserMessage({
+          content: [{ type: 'text', text: injectedContext }],
+          source: { kind: 'claw-memory' },
+        }));
+      }
 
       agent.followup(this.modules.createUserMessage({
         content: await buildUserContent(
@@ -610,6 +664,10 @@ class StdioServer {
     this.offApproval?.();
     this.questions?.rejectAll();
     this.offQuestions?.();
+    this.offIdentity?.();
+    this.offIdentity = null;
+    this.offState?.();
+    this.offState = null;
     try {
       this.ctx.get('appExit')?.(0);
     } catch {
