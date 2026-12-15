@@ -121,6 +121,46 @@ test('取消进行中的轮次', async (t) => {
   assert.equal(core.getConversation(conversation.id).state, 'idle');
 });
 
+test('close 时排队中的轮次以 cancelled 结果收敛，不拒绝 result', async (t) => {
+  const { core } = await makeCore(t, { mode: 'slow' });
+  const events = collector(core);
+  const first = await core.createConversation({ title: 'a', cwd: process.cwd() });
+  const second = await core.createConversation({ title: 'b', cwd: process.cwd() });
+
+  const active = core.send(first.id, '慢任务');
+  await waitFor(events, (event) => event.kind === 'turn.started' && event.conversationId === first.id);
+  const queued = core.send(second.id, '排队任务');
+
+  await core.close();
+  const outcome = await queued.result;
+  assert.equal(outcome.ok, false);
+  assert.equal(outcome.status, 'cancelled');
+  assert.equal(outcome.error?.code, CORE_ERRORS.CLOSED);
+  await active.result.catch(() => {});
+});
+
+test('取消排队中的轮次：result 收敛并补发 turn.ended，UI 不会卡在停止中', async (t) => {
+  const { core } = await makeCore(t, { mode: 'slow' });
+  const events = collector(core);
+  const first = await core.createConversation({ title: 'a', cwd: process.cwd() });
+  const second = await core.createConversation({ title: 'b', cwd: process.cwd() });
+
+  const active = core.send(first.id, '慢任务');
+  await waitFor(events, (event) => event.kind === 'turn.started' && event.conversationId === first.id);
+  const queued = core.send(second.id, '排队任务');
+  assert.equal(core.cancel(second.id), true);
+
+  const outcome = await queued.result;
+  assert.equal(outcome.ok, false);
+  assert.equal(outcome.status, 'cancelled');
+  const ended = await waitForEvent(events, (event) => event.kind === 'turn.ended' && event.conversationId === second.id);
+  assert.equal(ended.status, 'cancelled');
+  assert.equal(events.some((event) => event.kind === 'turn.started' && event.conversationId === second.id), false);
+
+  core.cancel(first.id);
+  await active.result;
+});
+
 test('审批：policy=ask 时回调决策生效', async (t) => {
   const asked = [];
   const { core } = await makeCore(t, {
@@ -326,6 +366,51 @@ test('问答：手动回答后轮次继续', async (t) => {
   assert.deepEqual(core.pendingQuestions(), []);
 });
 
+test('问答：多题、多选、选项说明与自定义答案整批提交', async (t) => {
+  const { core } = await makeCore(t, { mode: 'choice_multi' });
+  const events = collector(core);
+  const conversation = await core.createConversation({ cwd: process.cwd() });
+
+  const turn = core.send(conversation.id, '问我几个问题');
+  const asked = await waitForEvent(events, (event) => event.kind === 'question.asked');
+  assert.equal(asked.questions.length, 2);
+  assert.equal(asked.questions[0].optionDetails[0].description, '更稳', '选项说明不能丢');
+  assert.equal(asked.questions[1].multiSelect, true);
+
+  const answers = [
+    { id: 'q1', selected: ['方案 A'] },
+    { id: 'q2', selected: ['日志', '截图'], custom: '再加一项' },
+  ];
+  assert.equal(core.answerQuestion(asked.askId, answers), true);
+  const outcome = await turn.result;
+  assert.equal(outcome.ok, true);
+  assert.match(outcome.text, /方案 A/);
+  assert.match(outcome.text, /日志、截图/);
+  assert.match(outcome.text, /再加一项/);
+
+  const decided = events.find((event) => event.kind === 'question.decided');
+  assert.equal(decided.answered, true);
+  assert.deepEqual(decided.answers, answers);
+});
+
+test('问答：整批跳过仍返回跳过形态，但审计不记成已回答', async (t) => {
+  const { core } = await makeCore(t, { mode: 'choice_multi' });
+  const events = collector(core);
+  const conversation = await core.createConversation({ cwd: process.cwd() });
+
+  const turn = core.send(conversation.id, '问我几个问题');
+  const asked = await waitForEvent(events, (event) => event.kind === 'question.asked');
+  const skipped = asked.questions.map((question) => ({ id: question.id, selected: [] }));
+  assert.equal(core.answerQuestion(asked.askId, skipped), true);
+
+  const outcome = await turn.result;
+  assert.equal(outcome.ok, true);
+  assert.match(outcome.text, /跳过/);
+  const decided = events.find((event) => event.kind === 'question.decided');
+  assert.equal(decided.answered, false);
+  assert.deepEqual(decided.answers, skipped);
+});
+
 test('图片：image.created 事件进入事件流', async (t) => {
   const { core } = await makeCore(t, { mode: 'image' });
   const events = collector(core);
@@ -361,6 +446,33 @@ test('runtime 在回合开始前退出：自动重启并原样重发一次', asy
   assert.equal(events.filter((event) => event.kind === 'turn.started').length, 1, '不应重复 started');
   assert.equal(events.filter((event) => event.kind === 'turn.ended').length, 1);
   assert.ok(events.some((event) => event.kind === 'runtime.ready'), '重启后应重新 ready');
+});
+
+test('首轮在建立 DSH 会话前失败：下一轮仍允许新建，不把会话判丢', async (t) => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'claw-pre-session-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const marker = path.join(dir, 'fail.marker');
+  const logPath = path.join(dir, 'commands.jsonl');
+  const { core } = await makeCore(t, {
+    mode: 'fail_before_session_once',
+    env: { MOCK_FAIL_BEFORE_SESSION_MARKER: marker, MOCK_COMMAND_LOG: logPath },
+  });
+  const conversation = await core.createConversation({ cwd: process.cwd() });
+
+  const first = await core.send(conversation.id, '第一轮').result;
+  assert.equal(first.ok, false);
+  assert.equal(first.resumeRejected, false);
+  const afterFirst = core.getConversation(conversation.id);
+  assert.equal(afterFirst.turnCount, 1, '失败轮次仍然计数');
+  assert.equal(afterFirst.episodes.at(-1).sessionEstablished, false, '没见过 session.bound 就不能认为会话已建立');
+
+  const second = await core.send(conversation.id, '第二轮').result;
+  assert.equal(second.ok, true);
+  const commands = await readCommandLog(logPath);
+  assert.equal(commands.length, 2);
+  assert.equal(commands[0].expect_existing, false);
+  assert.equal(commands[1].expect_existing, false, '上一轮没建立会话，下一轮仍应允许新建');
+  assert.equal(core.getConversation(conversation.id).episodes.at(-1).sessionEstablished, true);
 });
 
 test('记忆与上下文：身份、核心记忆、本轮召回进入 execute.context', async (t) => {
@@ -421,6 +533,9 @@ test('episode 达到 maxTurns 后在下一轮前轮转，并注入交接摘要',
   assert.equal(commands[0].session_id, first.sessionId);
   assert.equal(commands[1].session_id, second.sessionId);
   assert.equal(commands[2].session_id, third.sessionId);
+  assert.equal(commands[0].expect_existing, false, '首轮允许新建 DSH 会话');
+  assert.equal(commands[1].expect_existing, true, '同一会话续接必须要求 DSH 会话存在');
+  assert.equal(commands[2].expect_existing, false, '轮转出的新会话首轮允许新建');
   assert.equal(commands[1].context.handoff, null);
   assert.match(commands[2].context.handoff, /<claw-handoff>/);
   assert.match(commands[2].context.handoff, /第一件事/);

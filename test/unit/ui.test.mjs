@@ -256,3 +256,56 @@ test('图片卡片', () => {
   model.apply({ kind: 'image.created', src: 'data:image/png;base64,AA', caption: '截图' });
   assert.ok(model.snapshot().some((m) => m.kind === 'image'));
 });
+
+test('问答卡：保留所有问题、多选、说明与选项描述', () => {
+  const { model } = run([
+    { kind: 'turn.started', turnId: 't1', prompt: 'x' },
+    {
+      kind: 'question.asked',
+      askId: 'ask-1',
+      turnId: 't1',
+      questions: [
+        {
+          id: 'q1',
+          text: '选哪个方案？',
+          detail: '会影响后续步骤',
+          header: '方案',
+          optionDetails: [{ label: '方案 A', description: '更稳' }, { label: '方案 B' }],
+          multiSelect: false,
+        },
+        { id: 'q2', text: '还想要哪些？', options: ['日志', '截图'], multiSelect: true },
+      ],
+    },
+  ]);
+  const card = model.snapshot().find((m) => m.kind === 'question');
+  assert.equal(card.askId, 'ask-1');
+  assert.equal(card.questions.length, 2);
+  assert.equal(card.questions[0].detail, '会影响后续步骤');
+  assert.deepEqual(card.questions[0].options, [
+    { label: '方案 A', description: '更稳' },
+    { label: '方案 B' },
+  ]);
+  assert.equal(card.questions[1].multiSelect, true);
+  assert.deepEqual(card.questions[1].options, [{ label: '日志' }, { label: '截图' }]);
+  assert.equal(card.status, 'pending');
+});
+
+test('问答决策就地更新卡片；轮次取消时未决提问失效', () => {
+  const { model, actions } = run([
+    { kind: 'turn.started', turnId: 't1', prompt: 'x' },
+    { kind: 'question.asked', askId: 'ask-1', turnId: 't1', questions: [{ id: 'q1', options: ['A', 'B'] }] },
+    {
+      kind: 'question.decided',
+      askId: 'ask-1',
+      answered: true,
+      answers: [{ id: 'q1', selected: ['A'] }],
+    },
+    { kind: 'question.asked', askId: 'ask-2', turnId: 't1', questions: [{ id: 'q2', options: ['C'] }] },
+    { kind: 'turn.ended', turnId: 't1', status: 'cancelled', ok: false },
+  ]);
+  const [first, second] = model.snapshot().filter((m) => m.kind === 'question');
+  assert.equal(first.status, 'answered');
+  assert.deepEqual(first.answers, [{ id: 'q1', selected: ['A'] }]);
+  assert.equal(second.status, 'expired', '停止后不能留下可点的提问按钮');
+  assert.ok(actions.some((action) => action.op === 'update' && action.id === 'ask-2'));
+});

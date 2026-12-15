@@ -259,6 +259,7 @@ export class RuntimeClient {
     afterTurn = null,
     attachments = null,
     context = null,
+    expectExisting,
     turnTimeoutMs = 0,
   }) {
     if (!this.isAlive) throw Object.assign(new Error('runtime is not ready'), { code: ERROR_CODES.RUNTIME_EXIT });
@@ -325,6 +326,7 @@ export class RuntimeClient {
       afterTurn,
       attachments,
       context,
+      expectExisting,
     });
     if (!this.send(command)) {
       finish({

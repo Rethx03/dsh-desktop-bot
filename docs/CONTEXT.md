@@ -118,6 +118,10 @@ archivedAt, expiresAt?, mergedInto?, supersededBy?
 
 任务进行中的上下文压力仍交给 DSH 自己的裁剪/压缩；Claw 轮换发生在任务边界，不替代 DSH 压缩。
 
+### 会话是否建立过
+
+每个 episode 记录 `sessionEstablished`：只有某一轮真正收到过 DSH 的 `session` 帧（宿主事件流里的 `session.bound`）才置为 `true`，失败轮次不会把它推高。续接轮次只有在它为 `true` 时才向 runtime 发 `expect_existing: true`；首轮、轮转、reset 之后以及尚未建立过会话的失败轮次之后都允许 create。旧索引缺该字段时按 `turnCount > 0` 推断。
+
 ## Core / HTTP API
 
 `ClawCore`：

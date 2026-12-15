@@ -47,6 +47,9 @@ function newEpisode({
     closeReason: null,
     handoffFrom: handoff?.fromEpisodeId ?? null,
     handoff: handoff ? clone(handoff) : null,
+    // DSH 会话是否真的建立过：只有 runtime 发过 session 帧（宿主落成
+    // session.bound 事件）才算，不能从 turnCount 反推（失败轮次也会 +1）。
+    sessionEstablished: false,
   };
 }
 
@@ -71,6 +74,13 @@ export class ConversationStore {
         for (const conversation of this.#index.conversations) {
           if (!Array.isArray(conversation.episodes)) conversation.episodes = [];
           if (conversation.episodeId === undefined) conversation.episodeId = null;
+          for (const episode of conversation.episodes) {
+            // 旧索引没有这个字段：只能按旧语义尽量推断，避免升级后把
+            // 已经存在的 DSH 会话误判成“首轮”。新 episode 用真实事件记录。
+            if (episode && episode.sessionEstablished === undefined) {
+              episode.sessionEstablished = (episode.turnCount ?? 0) > 0;
+            }
+          }
         }
       } else {
         await backupCorruptFile(this.#indexPath).catch(() => {});
@@ -157,6 +167,7 @@ export class ConversationStore {
       startedAt: startedAt ?? conversation.createdAt,
     });
     episode.turnCount = Number.isFinite(conversation.turnCount) ? conversation.turnCount : 0;
+    episode.sessionEstablished = (episode.turnCount ?? 0) > 0;
     conversation.episodes = [...(conversation.episodes ?? []), episode];
     conversation.episodeId = episode.id;
     conversation.sessionId = sessionId;
@@ -238,6 +249,7 @@ export class ConversationStore {
     endedAt = new Date().toISOString(),
     boundaryReady = false,
     boundaryReason = null,
+    sessionEstablished = false,
   } = {}) {
     const conversation = this.#index.conversations.find((entry) => entry.id === conversationId);
     if (!conversation) throw new Error(`unknown conversation: ${conversationId}`);
@@ -247,6 +259,7 @@ export class ConversationStore {
     if (!episode) throw new Error(`unknown episode: ${episodeId ?? conversation.episodeId}`);
     episode.turnCount = (episode.turnCount ?? 0) + 1;
     episode.lastTurnEndedAt = endedAt;
+    if (sessionEstablished) episode.sessionEstablished = true;
     if (boundaryReady) {
       episode.boundaryReadyAt = endedAt;
       episode.boundaryReason = boundaryReason ?? 'boundary';

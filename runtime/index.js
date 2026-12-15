@@ -71,8 +71,10 @@ function isSessionNotFound(error) {
 }
 
 function statusOf(reason, cancelledByHost) {
+  // 宿主已经要求停止时，无论 DSH 最后报什么 reason（包括刚好跑完的
+  // completed），这一轮对宿主来说都是被用户中止的。
+  if (cancelledByHost) return 'cancelled';
   if (reason?.kind === 'completed' || reason?.kind === 'max-tokens') return 'completed';
-  if (reason?.kind === 'aborted') return cancelledByHost ? 'cancelled' : 'failed';
   return 'failed';
 }
 
@@ -80,14 +82,15 @@ function statusOf(reason, cancelledByHost) {
 /* 服务端                                                               */
 /* ------------------------------------------------------------------ */
 
-class StdioServer {
+export class StdioServer {
   constructor(ctx, config) {
     this.ctx = ctx;
     this.config = config ?? {};
     this.live = new Map(); // sessionId -> { handle, agent }
     this.busy = false;
     this.closed = false;
-    this.cancelledRequest = null;
+    this.cancelRequested = null;
+    this.activeAgent = null;
     this.loaded = null;
     this.modules = null;
     this.bridge = null;
@@ -236,7 +239,7 @@ class StdioServer {
         await this.execute(command);
         return;
       case 'cancel':
-        this.cancelRequested = command.request_id;
+        this.requestCancel(command.request_id);
         return;
       case 'approval_reply':
         this.bridge?.reply(command.approval_id, command.decision);
@@ -252,6 +255,40 @@ class StdioServer {
         return;
       default:
         this.protocolError('CLAW_INVALID_COMMAND', `unknown command type: ${String(command.type)}`, command.request_id);
+    }
+  }
+
+  /**
+   * 宿主停止当前轮次：记下请求，并在该请求确实是当前 execute 时，
+   * 用 DSH 自己的用户停止语义中止正在跑的回合（见 agent.cancel）。
+   */
+  requestCancel(requestId) {
+    if (!requestId) return;
+    // 只接受「当前请求」或「当前没有活动请求」的取消；迟到的旧 request
+    // cancel 不能覆盖正在跑的这一轮。
+    if (this.activeRequestId && this.activeRequestId !== requestId) return;
+    this.cancelRequested = requestId;
+    if (this.activeRequestId !== requestId) return;
+    this.abortActiveTurn();
+  }
+
+  /**
+   * DSH 的 agent.cancel(cause) 默认会清空收件箱并中止在跑的回合，
+   * 与 DSH UI 的停止按钮一致；这里只负责把宿主 cancel 映射过去。
+   */
+  abortActiveTurn() {
+    const agent = this.activeAgent;
+    // 会话/agent 还没解析出来时没有可中止的对象；cancelRequested 会在
+    // resolveAgent 之后拦住 followup。
+    if (!agent) return;
+    if (typeof agent?.cancel !== 'function') {
+      this.log('cancel unavailable: DSH agent.cancel is not a function; the active turn cannot be aborted');
+      return;
+    }
+    try {
+      agent.cancel({ kind: 'user' });
+    } catch (error) {
+      this.log(`cancel failed: ${errorFacts(error, 'CANCEL_FAILED').message}`);
     }
   }
 
@@ -276,13 +313,14 @@ class StdioServer {
     let turnEnd = null;
 
     try {
+      this.activeRequestId = requestId;
       const resolved = await this.resolveAgent(command);
       agent = resolved.agent;
       handle = resolved.handle;
       resumed = resolved.resumed;
+      this.activeAgent = agent;
 
       await agent.whenIdle();
-      this.activeRequestId = requestId;
       if (this.bridge) {
         const policy = command.approval_policy === 'ask' ? 'ask' : 'never';
         try {
@@ -328,32 +366,39 @@ class StdioServer {
         offStream?.();
       };
 
-      const injectedContext = composeInjectedContext(this.contexts.get(sessionId));
-      if (injectedContext) {
-        agent.inject(this.modules.createUserMessage({
-          content: [{ type: 'text', text: injectedContext }],
-          source: { kind: 'claw-memory' },
-        }));
-      }
-
-      agent.followup(this.modules.createUserMessage({
-        content: await buildUserContent(
+      let status = 'cancelled';
+      let mainTurnEnd = null;
+      if (this.cancelRequested !== requestId) {
+        const userContent = await buildUserContent(
           { ...command, prompt: stripAttachmentTokens(command.prompt) },
           this.ctx.get('attachments'),
-        ),
-        source: { kind: 'user' },
-      }));
-      await agent.whenIdle();
-      const cancelledByHost = this.cancelRequested === requestId;
-      let status = statusOf(turnEnd, cancelledByHost);
-      const mainTurnEnd = turnEnd;
+        );
+        // 取消可能发生在准备附件/构建消息的 await 期间；这时不要开启新回合。
+        if (this.cancelRequested !== requestId) {
+          const injectedContext = composeInjectedContext(this.contexts.get(sessionId));
+          if (injectedContext) {
+            agent.inject(this.modules.createUserMessage({
+              content: [{ type: 'text', text: injectedContext }],
+              source: { kind: 'claw-memory' },
+            }));
+          }
+          agent.followup(this.modules.createUserMessage({
+            content: userContent,
+            source: { kind: 'user' },
+          }));
+          await agent.whenIdle();
+          status = statusOf(turnEnd, this.cancelRequested === requestId);
+          mainTurnEnd = turnEnd;
+        }
+      }
+
       const mainText = assistantText;
       let afterTurn = null;
 
       // 自发反馈：主回合成功结束后，在同一会话里追加一次「小动作」。
       // 这是协议层能力（execute.after_turn），不是 UI 假动画。
       const afterPrompt = command.after_turn?.prompt;
-      if (afterPrompt && status === 'completed' && !cancelledByHost) {
+      if (afterPrompt && status === 'completed' && this.cancelRequested !== requestId) {
         assistantText = '';
         turnEnd = null;
         this.afterTurnPhase = true;
@@ -372,15 +417,14 @@ class StdioServer {
         if (this.cancelRequested === requestId) status = 'cancelled';
       }
 
-      this.cancelRequested = null;
       this.write({
         type: 'result',
         request_id: requestId,
         status,
         session_id: sessionId,
         output: mainText,
-        stop_reason: mainTurnEnd?.kind ?? 'unknown',
-        resume_rejected: Boolean(resumed === false && command.__wasResume),
+        stop_reason: mainTurnEnd?.kind ?? (status === 'cancelled' ? 'aborted' : 'unknown'),
+        resume_rejected: false,
         ...(afterTurn === null ? {} : { after_turn: afterTurn }),
         ...(status === 'failed'
           ? {
@@ -396,20 +440,22 @@ class StdioServer {
       const facts = errorFacts(error, 'CLAW_EXECUTION_FAILED');
       this.log(`execute failed: ${facts.code} ${facts.message}`);
       if (error?.stack) this.log(String(error.stack).split('\n').slice(0, 4).join('\n'));
-      const resumeRejected = Boolean(command.__wasResume);
+      const resumeRejected = error?.resumeRejected === true || facts.code === 'CLAW_RESUME_REJECTED';
       this.write({
         type: 'result',
         request_id: requestId,
         status: 'failed',
         session_id: sessionId,
-        ...(resumeRejected && facts.code === 'SESSION_NOT_FOUND'
-          ? { resume_rejected: true, error: { code: 'CLAW_RESUME_REJECTED', message: facts.message } }
+        resume_rejected: resumeRejected,
+        ...(resumeRejected
+          ? { error: { code: 'CLAW_RESUME_REJECTED', message: facts.message } }
           : { error: facts }),
       });
     } finally {
       disposeEvents();
       this.cancelRequested = null;
       this.activeRequestId = null;
+      this.activeAgent = null;
       this.busy = false;
       if (handle) {
         this.live.set(sessionId, { handle, agent });
@@ -516,6 +562,7 @@ class StdioServer {
    */
   async resolveAgent(command) {
     const sessionId = command.session_id;
+    const expectExisting = command.expect_existing === true;
     // 只有「DSH 注册表里仍是同一个 agent」时才走热路径。
     // 会话所有权可能已经在上轮结束时被回收（append 会报
     // "cannot append outside a SessionStore"），那种情况必须重新 resume。
@@ -538,7 +585,6 @@ class StdioServer {
       : undefined;
 
     try {
-      command.__wasResume = true;
       const handle = await this.ctx.agents.resume({ resumeSessionId: sessionId, agentOptions, setup });
       const resumedCwd = handle.agent?.session?.header?.cwd;
       if (resumedCwd !== undefined && resumedCwd !== command.cwd) {
@@ -547,9 +593,14 @@ class StdioServer {
       return { handle, agent: handle.agent, resumed: true };
     } catch (error) {
       if (!isSessionNotFound(error)) throw error;
+      if (expectExisting) {
+        throw Object.assign(
+          new Error(`expected DSH session "${sessionId}" to exist, but it is gone`),
+          { code: 'CLAW_RESUME_REJECTED', resumeRejected: true, cause: error },
+        );
+      }
     }
 
-    command.__wasResume = false;
     const handle = await this.ctx.agents.create({
       sessionId,
       meta: { cwd: command.cwd },

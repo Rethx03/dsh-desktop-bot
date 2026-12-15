@@ -74,15 +74,18 @@ test('episode 生命周期：建档、边界、轮转、重置与旧会话迁移
   assert.match(first.episode.id, /^ep-[0-9a-f-]{36}$/);
   assert.equal(first.conversation.sessionId, 's-1');
   assert.equal(first.episode.turnCount, 0);
+  assert.equal(first.episode.sessionEstablished, false);
 
   await store.recordEpisodeTurn(conversation.id, {
     episodeId: first.episode.id,
     endedAt: '2026-01-01T00:00:00.000Z',
     boundaryReady: true,
     boundaryReason: 'turn-complete',
+    sessionEstablished: true,
   });
   const afterTurn = store.currentEpisode(conversation.id);
   assert.equal(afterTurn.turnCount, 1);
+  assert.equal(afterTurn.sessionEstablished, true);
   assert.equal(afterTurn.boundaryReadyAt, '2026-01-01T00:00:00.000Z');
 
   const rotated = await store.rotateEpisode(conversation.id, {
@@ -99,6 +102,7 @@ test('episode 生命周期：建档、边界、轮转、重置与旧会话迁移
   assert.equal(rotated.previousEpisode.closeReason, 'max-turns');
   assert.equal(rotated.episode.handoffFrom, first.episode.id);
   assert.equal(rotated.episode.handoff.summary, '上一段摘要');
+  assert.equal(rotated.episode.sessionEstablished, false, '轮转出的新 episode 还没建立会话');
 
   const reset = await store.resetSession(conversation.id);
   assert.equal(reset.sessionId, null);
@@ -113,5 +117,6 @@ test('episode 生命周期：建档、边界、轮转、重置与旧会话迁移
   const adopted = await store.ensureEpisode(conversation.id, { sessionId: 'legacy-session' });
   assert.equal(adopted.episode.reason, 'adopted');
   assert.equal(adopted.episode.turnCount, 3);
+  assert.equal(adopted.episode.sessionEstablished, true, '旧会话有轮次，按旧语义视为已建立');
   assert.equal(adopted.conversation.sessionId, 'legacy-session');
 });
