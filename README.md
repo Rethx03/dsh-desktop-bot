@@ -117,8 +117,8 @@ npm run package:win
 脚本会先构建 UI，再打包 Windows x64 便携版，并在 `release/` 写出：
 
 - `DSH Desktop Bot-win32-x64/`：可直接运行的目录（`DSH Desktop Bot.exe` 在顶层）；
-- `DSH-Desktop-Bot-0.1.3-win32-x64.zip`：发布资产；
-- `DSH-Desktop-Bot-0.1.3-win32-x64.zip.sha256`：SHA-256 校验文件。
+- `DSH-Desktop-Bot-0.1.4-win32-x64.zip`：发布资产；
+- `DSH-Desktop-Bot-0.1.4-win32-x64.zip.sha256`：SHA-256 校验文件。
 
 发布包关闭了 asar（DSH profile 需要从普通文件路径加载包内 `runtime/`）。首次使用时可在引导页
 点击“一键配置运行环境”，或手动运行包内 `resources/app/scripts/install-profile.mjs` 把 runtime

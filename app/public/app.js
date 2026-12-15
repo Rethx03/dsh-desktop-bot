@@ -33,10 +33,12 @@ let eventsDown = false;
 let settingsTimer = null;
 let modelCatalog = null; // null = 还没读过目录
 let modelCatalogError = '';
-let modelMenu = null;
-let menuOpen = false;
-let menuActive = -1;
-let menuTimer = null;
+/** 设置里的模型下拉；引导页的默认模型下拉另有一个实例。 */
+let modelDropdown = null;
+let setupDropdown = null;
+let setupModels = [];
+/** 引导页选中的模型；空串表示自动选择。 */
+let setupModelValue = '';
 let pendingAttachments = [];
 let attachSeq = 0;
 let attachMenuOpen = false;
@@ -564,7 +566,176 @@ function syncAvatarPicker() {
   }
 }
 
-/* ---------------- 模型下拉 ---------------- */
+/* ---------------- 下拉（设置里的模型、引导页的默认模型共用） ---------------- */
+
+/**
+ * 触发器 + 浮层菜单。
+ * options() 返回 [{ value, label, group? }]，value() 返回当前选中值，choose(value) 负责落地。
+ */
+function createDropdown({ trigger, container, id, label, options, value, choose }) {
+  let menu = null;
+  let open = false;
+  let active = -1;
+  let timer = null;
+
+  const ensureMenu = () => {
+    if (menu) return menu;
+    menu = document.createElement('div');
+    menu.className = 'menu';
+    menu.id = id;
+    menu.setAttribute('role', 'listbox');
+    menu.setAttribute('aria-label', label);
+    menu.hidden = true;
+    container.appendChild(menu);
+    // 点菜单里的空白处不抢焦点：键盘导航要一直挂在触发器上
+    menu.addEventListener('mousedown', (event) => event.preventDefault());
+    return menu;
+  };
+
+  const setActive = (index, scroll = true) => {
+    const items = ensureMenu().querySelectorAll('.menu-item');
+    if (items.length === 0) return;
+    active = (index + items.length) % items.length;
+    items.forEach((item, i) => item.classList.toggle('is-active', i === active));
+    const current = items[active];
+    trigger.setAttribute('aria-activedescendant', current.id);
+    if (scroll) current.scrollIntoView({ block: 'nearest' });
+  };
+
+  const close = () => {
+    if (!open) return;
+    open = false;
+    trigger.setAttribute('aria-expanded', 'false');
+    trigger.removeAttribute('aria-activedescendant');
+    ensureMenu().setAttribute('data-open', 'false');
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      if (!open) ensureMenu().hidden = true;
+    }, 180);
+  };
+
+  const pick = (option) => {
+    close();
+    choose(option.value);
+  };
+
+  const render = () => {
+    const node = ensureMenu();
+    node.textContent = '';
+    let group = null;
+    options().forEach((option, index) => {
+      if (option.group && option.group !== group) {
+        group = option.group;
+        const heading = document.createElement('div');
+        heading.className = 'menu-group';
+        heading.textContent = group;
+        node.appendChild(heading);
+      }
+      const item = document.createElement('div');
+      item.className = 'menu-item';
+      item.id = `${id}-option-${index}`;
+      item.setAttribute('role', 'option');
+      item.setAttribute('aria-selected', String(option.value === value()));
+      const text = document.createElement('span');
+      text.className = 'menu-item-text';
+      text.textContent = option.label;
+      item.appendChild(text);
+      item.insertAdjacentHTML('beforeend', CHECK_ICON);
+      item.addEventListener('click', () => pick(option));
+      item.addEventListener('mousemove', () => setActive(index, false));
+      node.appendChild(item);
+    });
+  };
+
+  /** 贴着触发器放；下面放不下就翻到上面。 */
+  const position = () => {
+    const node = ensureMenu();
+    const rect = trigger.getBoundingClientRect();
+    const gap = 6;
+    const margin = 8;
+    node.style.minWidth = `${rect.width}px`;
+    const height = node.offsetHeight;
+    const below = rect.bottom + gap;
+    const fitsBelow = below + height <= window.innerHeight - margin;
+    const fitsAbove = rect.top - gap - height >= margin;
+    const flip = !fitsBelow && fitsAbove;
+    node.dataset.side = flip ? 'top' : 'bottom';
+    node.style.top = `${flip ? rect.top - gap - height : below}px`;
+    const left = Math.min(rect.left, window.innerWidth - node.offsetWidth - margin);
+    node.style.left = `${Math.max(margin, left)}px`;
+  };
+
+  const openMenu = () => {
+    if (open || trigger.disabled) return;
+    render();
+    open = true;
+    trigger.setAttribute('aria-expanded', 'true');
+    ensureMenu().hidden = false;
+    position();
+    // 先按收起态算一次样式，再切到展开态，这样才有过渡（不依赖 rAF）。
+    void ensureMenu().offsetWidth;
+    ensureMenu().setAttribute('data-open', 'true');
+    const index = options().findIndex((option) => option.value === value());
+    setActive(index < 0 ? 0 : index);
+  };
+
+  trigger.addEventListener('click', () => {
+    // 键盘的 Enter / 空格在 keydown 里已经 preventDefault，不会再合成点击
+    if (open) close();
+    else openMenu();
+  });
+  trigger.addEventListener('keydown', (event) => {
+    const list = options();
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      if (!open) openMenu();
+      else setActive(active + (event.key === 'ArrowDown' ? 1 : -1));
+      return;
+    }
+    if (event.key === 'Home' || event.key === 'End') {
+      if (!open) return;
+      event.preventDefault();
+      setActive(event.key === 'Home' ? 0 : list.length - 1);
+      return;
+    }
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault();
+      if (!open) {
+        openMenu();
+        return;
+      }
+      const option = list[active];
+      if (option) pick(option);
+      return;
+    }
+    if (event.key === 'Escape') {
+      if (!open) return;
+      // 菜单开着时 Esc 只关菜单，不连带关掉外层弹框
+      event.preventDefault();
+      event.stopPropagation();
+      close();
+      return;
+    }
+    if (event.key === 'Tab') close();
+  });
+  document.addEventListener('pointerdown', (event) => {
+    if (!open) return;
+    if (ensureMenu().contains(event.target) || trigger.contains(event.target)) return;
+    close();
+  });
+  // 容器滚动或窗口变化时跟着触发器走，不让它悬在半空
+  window.addEventListener('scroll', () => open && position(), true);
+  window.addEventListener('resize', () => open && position());
+
+  return {
+    close,
+    isOpen: () => open,
+    /** 菜单开着时数据变了就重画一次 */
+    refresh: () => open && render(),
+  };
+}
+
+/* ---------------- 设置里的模型下拉 ---------------- */
 
 function modelOptions() {
   const options = [];
@@ -611,108 +782,10 @@ async function loadModelCatalog() {
     $('check-result').textContent = `失败：${error.message}`;
   }
   syncModelTrigger();
-  if (menuOpen) renderModelMenu();
-}
-
-function ensureModelMenu() {
-  if (modelMenu) return modelMenu;
-  modelMenu = document.createElement('div');
-  modelMenu.className = 'menu';
-  modelMenu.id = 'model-menu';
-  modelMenu.setAttribute('role', 'listbox');
-  modelMenu.setAttribute('aria-label', '模型');
-  modelMenu.hidden = true;
-  $('settings-modal').appendChild(modelMenu);
-  return modelMenu;
-}
-
-function renderModelMenu() {
-  const menu = ensureModelMenu();
-  const options = modelOptions();
-  menu.textContent = '';
-  let group = null;
-  options.forEach((option, index) => {
-    if (option.group !== group) {
-      group = option.group;
-      const heading = document.createElement('div');
-      heading.className = 'menu-group';
-      heading.textContent = group;
-      menu.appendChild(heading);
-    }
-    const item = document.createElement('div');
-    item.className = 'menu-item';
-    item.id = `model-option-${index}`;
-    item.setAttribute('role', 'option');
-    item.setAttribute('aria-selected', String(option.value === currentModelValue()));
-    const text = document.createElement('span');
-    text.className = 'menu-item-text';
-    text.textContent = option.label;
-    item.appendChild(text);
-    item.insertAdjacentHTML('beforeend', CHECK_ICON);
-    item.addEventListener('click', () => void chooseModel(option.value));
-    item.addEventListener('mousemove', () => setMenuActive(index, false));
-    menu.appendChild(item);
-  });
-}
-
-function setMenuActive(index, scroll = true) {
-  const items = modelMenu.querySelectorAll('.menu-item');
-  if (items.length === 0) return;
-  menuActive = (index + items.length) % items.length;
-  items.forEach((item, i) => item.classList.toggle('is-active', i === menuActive));
-  const active = items[menuActive];
-  $('model-select').setAttribute('aria-activedescendant', active.id);
-  if (scroll) active.scrollIntoView({ block: 'nearest' });
-}
-
-/** 贴着触发器放；下面放不下就翻到上面。 */
-function positionModelMenu() {
-  const menu = modelMenu;
-  const rect = $('model-select').getBoundingClientRect();
-  const gap = 6;
-  const margin = 8;
-  menu.style.minWidth = `${rect.width}px`;
-  const height = menu.offsetHeight;
-  const below = rect.bottom + gap;
-  const fitsBelow = below + height <= window.innerHeight - margin;
-  const fitsAbove = rect.top - gap - height >= margin;
-  const flip = !fitsBelow && fitsAbove;
-  menu.dataset.side = flip ? 'top' : 'bottom';
-  menu.style.top = `${flip ? rect.top - gap - height : below}px`;
-  const left = Math.min(rect.left, window.innerWidth - menu.offsetWidth - margin);
-  menu.style.left = `${Math.max(margin, left)}px`;
-}
-
-function openModelMenu() {
-  const trigger = $('model-select');
-  if (menuOpen || trigger.disabled) return;
-  renderModelMenu();
-  menuOpen = true;
-  trigger.setAttribute('aria-expanded', 'true');
-  modelMenu.hidden = false;
-  positionModelMenu();
-  // 先按收起态算一次样式，再切到展开态，这样才有过渡（不依赖 rAF）。
-  void modelMenu.offsetWidth;
-  modelMenu.setAttribute('data-open', 'true');
-  const index = modelOptions().findIndex((option) => option.value === currentModelValue());
-  setMenuActive(index < 0 ? 0 : index);
-}
-
-function closeModelMenu() {
-  if (!menuOpen) return;
-  menuOpen = false;
-  const trigger = $('model-select');
-  trigger.setAttribute('aria-expanded', 'false');
-  trigger.removeAttribute('aria-activedescendant');
-  modelMenu.setAttribute('data-open', 'false');
-  clearTimeout(menuTimer);
-  menuTimer = setTimeout(() => {
-    if (!menuOpen) modelMenu.hidden = true;
-  }, 180);
+  modelDropdown?.refresh();
 }
 
 async function chooseModel(value) {
-  closeModelMenu();
   if (value === currentModelValue()) return;
   const previous = state.settings.model;
   const [provider, id] = value.split('/');
@@ -725,59 +798,6 @@ async function chooseModel(value) {
     syncModelTrigger();
     notify(`切换模型失败：${error.message}`, { tone: 'fail' });
   }
-}
-
-function wireModelMenu() {
-  const trigger = $('model-select');
-  const menu = ensureModelMenu();
-  // 点菜单里的空白处不抢焦点：键盘导航要一直挂在触发器上
-  menu.addEventListener('mousedown', (event) => event.preventDefault());
-  trigger.addEventListener('click', () => {
-    // 键盘的 Enter / 空格在 keydown 里已经 preventDefault，不会再合成点击
-    if (menuOpen) closeModelMenu();
-    else openModelMenu();
-  });
-  trigger.addEventListener('keydown', (event) => {
-    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-      event.preventDefault();
-      if (!menuOpen) openModelMenu();
-      else setMenuActive(menuActive + (event.key === 'ArrowDown' ? 1 : -1));
-      return;
-    }
-    if (event.key === 'Home' || event.key === 'End') {
-      if (!menuOpen) return;
-      event.preventDefault();
-      setMenuActive(event.key === 'Home' ? 0 : modelOptions().length - 1);
-      return;
-    }
-    if (event.key === 'Enter' || event.key === ' ') {
-      event.preventDefault();
-      if (!menuOpen) {
-        openModelMenu();
-        return;
-      }
-      const option = modelOptions()[menuActive];
-      if (option) void chooseModel(option.value);
-      return;
-    }
-    if (event.key === 'Escape') {
-      if (!menuOpen) return;
-      // 菜单开着时 Esc 只关菜单，不连带关掉设置
-      event.preventDefault();
-      event.stopPropagation();
-      closeModelMenu();
-      return;
-    }
-    if (event.key === 'Tab') closeModelMenu();
-  });
-  document.addEventListener('pointerdown', (event) => {
-    if (!menuOpen) return;
-    if (menu.contains(event.target) || trigger.contains(event.target)) return;
-    closeModelMenu();
-  });
-  // 容器滚动或窗口变化时跟着触发器走，不让它悬在半空
-  window.addEventListener('scroll', () => menuOpen && positionModelMenu(), true);
-  window.addEventListener('resize', () => menuOpen && positionModelMenu());
 }
 
 function activatePane(name) {
@@ -824,7 +844,7 @@ function openSettings(pane = 'general') {
 function closeSettings() {
   const view = $('settings-modal');
   if (view.hidden) return;
-  closeModelMenu();
+  modelDropdown?.close();
   view.classList.remove('is-entering');
   view.classList.add('is-leaving');
   clearTimeout(settingsTimer);
@@ -853,7 +873,7 @@ function wireSettings() {
   document.addEventListener('keydown', (event) => {
     if (event.key !== 'Escape' || $('settings-modal').hidden) return;
     // 焦点不在触发器上时（点了菜单空白处），Esc 也要能关掉菜单
-    if (menuOpen) closeModelMenu();
+    if (modelDropdown?.isOpen()) modelDropdown.close();
     else closeSettings();
   });
   for (const nav of document.querySelectorAll('.settings-sidebar .nav-item')) {
@@ -882,7 +902,15 @@ function wireSettings() {
       syncSettingsControls();
     });
   }
-  wireModelMenu();
+  modelDropdown = createDropdown({
+    trigger: $('model-select'),
+    container: $('settings-modal'),
+    id: 'model-menu',
+    label: '模型',
+    options: modelOptions,
+    value: currentModelValue,
+    choose: (value) => void chooseModel(value),
+  });
   $('check-connection').addEventListener('click', async () => {
     $('check-result').textContent = '检查中…';
     await loadModelCatalog();
@@ -1295,9 +1323,16 @@ function rebuildPromptRail() {
 function setupTone(id, text, tone = '') {
   const node = $(id);
   if (!node) return;
+  const changed = node.textContent !== text;
   node.textContent = text;
   node.classList.remove('is-ok', 'is-warn', 'is-fail');
   if (tone) node.classList.add(`is-${tone}`);
+  // 文案变了就重播一次淡入，状态切换时不至于生硬跳字。
+  if (changed && text) {
+    node.classList.remove('is-fresh');
+    void node.offsetWidth;
+    node.classList.add('is-fresh');
+  }
 }
 
 function setupError(message = '') {
@@ -1322,41 +1357,42 @@ function setupModelRows(providers) {
   return rows;
 }
 
+/** 下拉选项：第一项永远是「自动选择」，其余按 provider 分组。 */
+function setupModelOptions() {
+  return [
+    { value: '', label: '自动选择（推荐）' },
+    ...setupModels.map((row) => ({
+      value: JSON.stringify({ provider: row.provider, id: row.id }),
+      label: row.label,
+      group: row.group,
+    })),
+  ];
+}
+
+function syncSetupModelTrigger(label) {
+  const trigger = $('setup-model');
+  const current = setupModelOptions().find((option) => option.value === setupModelValue);
+  trigger.querySelector('.select-value').textContent = label ?? current?.label ?? '自动选择（推荐）';
+  trigger.disabled = setupModels.length === 0;
+  trigger.title = current?.group && current.group !== current.label ? `${current.group} · ${current.label}` : '';
+}
+
+/** 填入读到的模型；保留仍存在的旧选择，否则用已保存的默认模型。返回选中值。 */
 function setupFillModelSelect(rows, current) {
-  const select = $('setup-model');
-  const previous = select.value;
-  select.replaceChildren();
-  const auto = document.createElement('option');
-  auto.value = '';
-  auto.textContent = '自动选择（推荐）';
-  select.appendChild(auto);
-  for (const row of rows) {
-    const option = document.createElement('option');
-    option.value = JSON.stringify({ provider: row.provider, id: row.id });
-    option.textContent = row.group && row.group !== row.label ? `${row.group} · ${row.label}` : row.label;
-    select.appendChild(option);
-  }
+  const previous = setupModelValue;
+  setupModels = rows;
   const saved = current ? JSON.stringify({ provider: current.provider, id: current.id }) : '';
-  select.value = '';
-  for (const value of [previous, saved]) {
-    if (value && [...select.options].some((option) => option.value === value)) {
-      select.value = value;
-      break;
-    }
-  }
-  select.disabled = rows.length === 0;
-  return select.value;
+  const values = setupModelOptions().map((option) => option.value);
+  setupModelValue = [previous, saved].find((value) => value && values.includes(value)) ?? '';
+  syncSetupModelTrigger();
+  return setupModelValue;
 }
 
 function setupResetModelSelect(label = '自动选择（推荐）') {
-  const select = $('setup-model');
-  select.replaceChildren();
-  const option = document.createElement('option');
-  option.value = '';
-  option.textContent = label;
-  select.appendChild(option);
-  select.disabled = true;
-  select.value = '';
+  setupModels = [];
+  setupModelValue = '';
+  setupDropdown?.close();
+  syncSetupModelTrigger(label);
 }
 
 async function wireSetup(initialState) {
@@ -1369,7 +1405,6 @@ async function wireSetup(initialState) {
   let theme = settings.theme === 'light' ? 'light' : 'dark';
   let permission = settings.permission === 'never' ? 'never' : 'ask';
   let detection = null;
-  let latestModels = [];
   let probeSeq = 0;
   let setupBusy = false;
   let profileInstalling = false;
@@ -1412,9 +1447,60 @@ async function wireSetup(initialState) {
     }
   };
 
+  // 默认模型：和设置里的模型下拉用同一个组件（触发器 + 浮层菜单）。
+  setupDropdown = createDropdown({
+    trigger: $('setup-model'),
+    container: $('setup-screen'),
+    id: 'setup-model-menu',
+    label: '默认模型',
+    options: setupModelOptions,
+    value: () => setupModelValue,
+    choose: (value) => {
+      setupModelValue = value;
+      syncSetupModelTrigger();
+    },
+  });
+  syncSetupModelTrigger();
+
+  // 「手动设置」展开/收起：接管 <details> 的开关，用高度过渡代替瞬时跳变。
+  // 展开态记在 data-open 上：收起时内容先收到 0 再真正关掉，箭头和底色立即响应。
+  const setupDetails = $('setup-advanced');
+  const setupDetailsBody = setupDetails?.querySelector('.setup-more-body');
+  const detailsMotionOk = () => !window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    && !document.documentElement.classList.contains('still');
+  let detailsTimer = 0;
+
+  const settleDetails = (open) => {
+    clearTimeout(detailsTimer);
+    if (!setupDetails) return;
+    if (setupDetailsBody) {
+      setupDetailsBody.style.height = '';
+      setupDetailsBody.style.overflow = '';
+    }
+    setupDetails.open = open;
+    setupDetails.dataset.open = String(open);
+  };
+
+  const toggleDetails = (open = setupDetails?.dataset.open !== 'true') => {
+    if (!setupDetails || !setupDetailsBody) return;
+    if (!detailsMotionOk()) {
+      settleDetails(open);
+      return;
+    }
+    clearTimeout(detailsTimer);
+    const from = open ? 0 : setupDetailsBody.getBoundingClientRect().height;
+    if (open) setupDetails.open = true; // 先渲染出来才量得到内容高度
+    setupDetails.dataset.open = String(open);
+    setupDetailsBody.style.overflow = 'hidden';
+    setupDetailsBody.style.height = `${from}px`;
+    void setupDetailsBody.offsetHeight; // 让起始高度先落地，再开始过渡
+    setupDetailsBody.style.height = `${open ? setupDetailsBody.scrollHeight : 0}px`;
+    detailsTimer = setTimeout(() => settleDetails(open), 240);
+  };
+
   const openManualSetup = () => {
-    const advanced = $('setup-advanced');
-    if (advanced) advanced.open = true;
+    if (!setupDetails || setupDetails.dataset.open === 'true') return;
+    toggleDetails(true);
   };
 
   const setEnvPill = (text, tone = 'idle') => {
@@ -1449,9 +1535,7 @@ async function wireSetup(initialState) {
     }
     const footNote = $('setup-foot-note');
     if (footNote) {
-      footNote.textContent = envReady
-        ? '之后可随时在设置中修改'
-        : '完成运行环境配置后即可开始';
+      footNote.textContent = envReady ? '' : '完成运行环境配置后即可开始';
     }
   };
 
@@ -1542,7 +1626,6 @@ async function wireSetup(initialState) {
 
   const invalidateProbe = () => {
     probeSeq += 1;
-    latestModels = [];
     setupResetModelSelect('自动选择（推荐）');
     $('setup-probe').disabled = false;
     $('setup-probe').textContent = '测试连接';
@@ -1572,7 +1655,6 @@ async function wireSetup(initialState) {
       setupTone('setup-detect-status', '未找到 DeepSeek Harness', 'warn');
     }
     $('setup-detect-status').title = root;
-    latestModels = [];
     setupResetModelSelect('自动选择（推荐）');
     setupTone('setup-model-status', '连接后可选择具体模型。');
     setupProfileHint(payload, $('setup-profile').value.trim());
@@ -1637,20 +1719,17 @@ async function wireSetup(initialState) {
         body: JSON.stringify({ installRoot, profile }),
       });
       if (seq !== probeSeq) return;
-      latestModels = setupModelRows(result.providers);
-      const selected = setupFillModelSelect(latestModels, settings.model);
-      if (latestModels.length > 0) {
-        setupTone('setup-probe-status', `连接成功，发现 ${latestModels.length} 个可用模型`, 'ok');
-        setupTone('setup-model-status', selected
-          ? '已读取模型，可修改默认值。'
-          : '已读取模型；保留自动选择即可。');
+      const rows = setupModelRows(result.providers);
+      const selected = setupFillModelSelect(rows, settings.model);
+      if (rows.length > 0) {
+        setupTone('setup-probe-status', `连接成功，发现 ${rows.length} 个可用模型`, 'ok');
+        setupTone('setup-model-status', selected ? '已读取模型，可修改默认值。' : '');
       } else {
         setupTone('setup-probe-status', '连接成功，但没有可用模型', 'warn');
         setupTone('setup-model-status', '将使用自动选择。', 'warn');
       }
     } catch (error) {
       if (seq !== probeSeq) return;
-      latestModels = [];
       setupResetModelSelect('自动选择（推荐）');
       setupTone('setup-model-status', '仍可使用自动选择。', 'warn');
       setupError(`连接失败：${error.message}`);
@@ -1739,10 +1818,9 @@ async function wireSetup(initialState) {
       permission,
       selfFeedback: { enabled: settings.selfFeedback?.enabled !== false },
     };
-    const modelValue = $('setup-model').value;
-    if (modelValue) {
+    if (setupModelValue) {
       try {
-        payload.model = JSON.parse(modelValue);
+        payload.model = JSON.parse(setupModelValue);
       } catch {
         // 模型值来自本页选项；解析失败就交给服务端自动选择。
       }
@@ -1773,15 +1851,49 @@ async function wireSetup(initialState) {
     }
   };
 
-  for (const button of document.querySelectorAll('[data-setup-step]')) {
-    button.addEventListener('click', () => {
-      for (const item of document.querySelectorAll('[data-setup-step]')) {
-        item.classList.toggle('is-active', item === button);
-      }
-      const target = document.getElementById(`setup-step-${button.dataset.setupStep}`);
-      target?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  // 左侧步骤：点击平滑滚到对应区块；滚动面板时高亮跟着当前区块走。
+  const stepButtons = [...document.querySelectorAll('[data-setup-step]')];
+  const stepSections = stepButtons.map((button) => document.getElementById(`setup-step-${button.dataset.setupStep}`));
+  const stepScroller = $('setup-scroll');
+  const setActiveStep = (index) => {
+    stepButtons.forEach((button, i) => button.classList.toggle('is-active', i === index));
+  };
+  let stepRaf = 0;
+  let stepLocked = false;
+  const syncActiveStep = () => {
+    stepRaf = 0;
+    if (stepLocked) return;
+    const anchor = stepScroller.getBoundingClientRect().top + 40;
+    let active = 0;
+    stepSections.forEach((section, index) => {
+      if (section && section.getBoundingClientRect().top <= anchor) active = index;
     });
-  }
+    // 最后一段滚不到顶：滚到底就直接点亮最后一步。
+    if (stepScroller.scrollTop > 0
+      && stepScroller.scrollTop + stepScroller.clientHeight >= stepScroller.scrollHeight - 2) {
+      active = stepSections.length - 1;
+    }
+    setActiveStep(active);
+  };
+  stepScroller?.addEventListener('scroll', () => {
+    if (!stepRaf) stepRaf = requestAnimationFrame(syncActiveStep);
+  }, { passive: true });
+  stepButtons.forEach((button, index) => {
+    button.addEventListener('click', () => {
+      setActiveStep(index);
+      const target = stepSections[index];
+      if (!target) return;
+      // 滚动动画期间不让滚动监听抢高亮，滚完再交还给监听。
+      stepLocked = true;
+      const unlock = () => {
+        stepLocked = false;
+        stepScroller?.removeEventListener('scrollend', unlock);
+      };
+      stepScroller?.addEventListener('scrollend', unlock, { once: true });
+      setTimeout(unlock, 900);
+      target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+  });
   for (const button of document.querySelectorAll('#setup-theme-seg .seg-item')) {
     button.addEventListener('click', () => applyTheme(button.dataset.theme));
   }
@@ -1819,6 +1931,10 @@ async function wireSetup(initialState) {
   $('setup-probe').addEventListener('click', () => void probe());
   $('setup-install-profile').addEventListener('click', () => void installProfile());
   $('setup-complete').addEventListener('click', () => void complete());
+  setupDetails?.querySelector('summary')?.addEventListener('click', (event) => {
+    event.preventDefault();
+    toggleDetails();
+  });
 
   await detect({ initial: true });
   if (setupInfo.startupError) setupError(`上次启动失败：${setupInfo.startupError}`);

@@ -39,5 +39,5 @@ $env:CLAW_DSH_ROOT = "D:\DeepSeek Harness"
 - profile 里的 runtime 指向当前解压目录。**移动、重命名 `DSH Desktop Bot-win32-x64` 目录，或同时保留新旧两个解压目录时，需要重新执行安装（一键配置或手动脚本）**，让 profile 指向当前应用；指向旧目录的 profile 会被标记为未就绪。
 - 可执行文件未做代码签名；Windows SmartScreen 可能会提示，请确认来源后再运行。
 - 应用数据默认在 `%APPDATA%\DSH Desktop Bot\data`；默认工作区是 `%USERPROFILE%\.dsh-desktop-bot-worker`。
-- 这是早期版本。已知限制（本地 API 无调用方认证；权限档「自动执行」当前对应 DSH 的 `never`，需要审批的操作会被拒绝；vendor 许可待确认）见仓库的 `README.md` 与 `docs/test-rounds/round-21.md`；一键配置的边界见 `docs/test-rounds/round-22.md`；初始化页改版见 `docs/test-rounds/round-23.md`；独立初始化窗口见 `docs/test-rounds/round-24.md`。
+- 这是早期版本。已知限制（本地 API 无调用方认证；权限档「自动执行」当前对应 DSH 的 `never`，需要审批的操作会被拒绝；vendor 许可待确认）见仓库的 `README.md` 与 `docs/test-rounds/round-21.md`；一键配置的边界见 `docs/test-rounds/round-22.md`；初始化页改版见 `docs/test-rounds/round-23.md`；独立初始化窗口见 `docs/test-rounds/round-24.md`；初始化页视觉收尾见 `docs/test-rounds/round-25.md`。
 - 更多开发与配置说明见包内 `README.md` 和 `resources\app\docs\`；测试审计记录在仓库 `docs/test-rounds/`。

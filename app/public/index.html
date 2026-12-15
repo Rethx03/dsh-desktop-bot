@@ -130,7 +130,6 @@
             <h2>准备开始</h2>
             <p>只需确认几项设置</p>
           </div>
-          <span class="setup-time">约 1 分钟</span>
         </header>
 
         <div class="setup-scroll" id="setup-scroll">
@@ -151,7 +150,7 @@
                 <button class="btn btn--primary btn--compact" id="setup-install-profile" type="button">一键配置运行环境</button>
               </div>
             </div>
-            <details class="setup-more" id="setup-advanced">
+            <details class="setup-more" id="setup-advanced" data-open="false">
               <summary>
                 <span>手动设置</span>
                 <span class="setup-more-hint">安装位置与配置名称</span>
@@ -167,7 +166,6 @@
                 </label>
                 <div class="setup-inline-actions">
                   <button class="btn btn--secondary btn--compact" id="setup-detect" type="button">重新检测</button>
-                  <span class="setup-hint">找不到时，选择或粘贴 DeepSeek Harness 所在文件夹。</span>
                 </div>
                 <label class="setup-field">
                   <span class="setup-label">配置名称</span>
@@ -175,7 +173,6 @@
                     <input id="setup-profile" type="text" list="setup-profile-list" autocomplete="off" spellcheck="false" placeholder="clawdev" aria-label="配置名称" />
                     <datalist id="setup-profile-list"></datalist>
                   </div>
-                  <span class="setup-hint">默认使用 clawdev；已有同名配置时可换一个新名称。</span>
                 </label>
               </div>
             </details>
@@ -191,7 +188,6 @@
                 <input id="setup-workspace" type="text" autocomplete="off" spellcheck="false" placeholder="选择一个文件夹" aria-label="工作区目录" />
                 <button class="btn btn--secondary" id="setup-workspace-browse" type="button">选择…</button>
               </div>
-              <span class="setup-hint">Agent 将在这里读写文件；已有对话不受影响。</span>
             </label>
           </section>
 
@@ -199,13 +195,14 @@
             <div class="setup-section-head">
               <h3>偏好设置</h3>
             </div>
-            <label class="setup-field">
+            <div class="setup-field">
               <span class="setup-label">默认模型</span>
-              <select class="setup-select" id="setup-model" disabled aria-label="默认模型">
-                <option value="">自动选择（推荐）</option>
-              </select>
+              <button class="select setup-select" id="setup-model" type="button" role="combobox" aria-haspopup="listbox" aria-expanded="false" aria-controls="setup-model-menu" aria-label="默认模型" disabled>
+                <span class="select-value">自动选择（推荐）</span>
+                <svg class="select-chev" width="10" height="10" viewBox="0 0 12 12" aria-hidden="true"><path d="M3.25 4.75 6 7.5l2.75-2.75" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              </button>
               <span class="setup-status" id="setup-model-status">连接后可选择具体模型。</span>
-            </label>
+            </div>
             <div class="setup-grid">
               <fieldset class="setup-fieldset">
                 <legend>操作权限</legend>
