@@ -823,6 +823,64 @@ function mountAvatar() {
   if (avatar) avatar.destroy();
   $('avatar').innerHTML = '';
   avatar = mountBlobMark($('avatar'), { ...avatarLook(), size: 132 });
+  wireAvatarGaze();
+}
+
+/* ---------------- 形象视线：跟随整个窗口 ---------------- */
+
+let gazeWired = false;
+/** 指针已经离开窗口；头像上的 pointerleave 可能先到也可能后到，用它决定要不要把方向补回去。 */
+let gazeOutside = false;
+
+/**
+ * blobmark 自己只在头像元素上听指针：指针一离开头像，视线就被清空回正。
+ * 这里把方向计算搬到窗口上——整屏移动指针，bot 都看着指针。
+ *
+ * 方向算法和库里一致：以头像中心为原点，除以「头像宽度 × 2」，y 轴取反，夹到 [-1, 1]。
+ */
+function wireAvatarGaze() {
+  const host = $('avatar');
+  const mark = () => host.querySelector('.blob-mark') ?? host;
+  const clamp = (value) => Math.max(-1, Math.min(1, value));
+  const look = (x, y) => {
+    const rect = mark().getBoundingClientRect();
+    const span = Math.max(rect.width, 1) * 2;
+    avatar?.gaze([clamp((x - (rect.left + rect.width / 2)) / span), clamp(-(y - (rect.top + rect.height / 2)) / span)]);
+  };
+
+  // 库在头像上自己绑的 pointerleave 会把视线清空；这个监听器注册得比它晚，
+  // 紧跟着按离开时的坐标把方向补回去（指针已经出了窗口就不补，让视线回正）。
+  mark().addEventListener('pointerleave', (event) => {
+    if (!gazeOutside) look(event.clientX, event.clientY);
+  });
+
+  if (gazeWired) return;
+  gazeWired = true;
+
+  // 指针事件可能比帧还密：攒到下一帧再算一次，别每个事件都重绘一遍 SVG。
+  let pending = null;
+  let frame = 0;
+  window.addEventListener(
+    'pointermove',
+    (event) => {
+      gazeOutside = false;
+      pending = { x: event.clientX, y: event.clientY };
+      if (frame) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        if (!pending) return;
+        const point = pending;
+        pending = null;
+        look(point.x, point.y);
+      });
+    },
+    { passive: true },
+  );
+  // 指针离开窗口（不是离开头像）：视线回正。
+  document.documentElement.addEventListener('pointerleave', () => {
+    gazeOutside = true;
+    avatar?.gaze(null);
+  });
 }
 
 /** 把形状、颜色落到所有形象上：左栏、设置里的预览、形状缩略图。 */
