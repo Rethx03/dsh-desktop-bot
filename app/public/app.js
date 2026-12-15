@@ -913,6 +913,11 @@ function wireSettings() {
   $('rerun-setup').addEventListener('click', async () => {
     if (!window.confirm('重新运行初始化配置？历史对话与记忆会保留。')) return;
     try {
+      if (window.clawShell?.openSetup) {
+        const result = await window.clawShell.openSetup();
+        if (result && result.ok === false) throw new Error(result.error || '无法打开初始化窗口');
+        return;
+      }
       await api('/api/setup/reset', { method: 'POST' });
       closeSettings();
       location.reload();
@@ -1752,6 +1757,11 @@ async function wireSetup(initialState) {
     syncEnvUi();
     try {
       await api('/api/setup/complete', { method: 'POST', body: JSON.stringify(payload) });
+      if (window.clawShell?.finishSetup) {
+        const result = await window.clawShell.finishSetup();
+        if (result && result.ok === false) throw new Error(result.error || '无法打开工作台');
+        return;
+      }
       location.reload();
     } catch (error) {
       setupBusy = false;
@@ -1820,6 +1830,7 @@ async function boot() {
   if (new URLSearchParams(location.search).has('still')) document.documentElement.classList.add('still');
   state = await api('/api/state');
   if (state.setup?.required) {
+    document.title = 'DSH Desktop Bot · 开始使用';
     $('app').dataset.theme = state.settings?.theme === 'light' ? 'light' : 'dark';
     wireShell();
     await wireSetup(state);

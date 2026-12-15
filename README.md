@@ -51,6 +51,7 @@ docs/test-rounds/ 每轮测试记录（审计用）
   完成前不启动 runtime；系统数据目录与自发反馈在设置中调整
 - ✅ 一键配置运行环境：引导页调用本机 DSH CLI 新建专用 profile（默认 `clawdev`）并安装 runtime；
   不修改其他已有 profile 或 DSH Desktop 保留的 `desktop`
+- ✅ 独立初始化窗口：首次使用和重新运行初始化时，引导页在单独窗口中打开；完成后切换到主工作台窗口
 - ✅ 路径配置化：系统数据放在平台应用数据目录，默认工作区是 `~/.dsh-desktop-bot-worker`；
   DSH 目录、profile、工作区和主题从初始化写入的 `settings.json` 读取
 - ✅ 确定性测试：190 个用例跑在 mock runtime 上，不花钱、不碰真实用户目录
@@ -116,8 +117,8 @@ npm run package:win
 脚本会先构建 UI，再打包 Windows x64 便携版，并在 `release/` 写出：
 
 - `DSH Desktop Bot-win32-x64/`：可直接运行的目录（`DSH Desktop Bot.exe` 在顶层）；
-- `DSH-Desktop-Bot-0.1.2-win32-x64.zip`：发布资产；
-- `DSH-Desktop-Bot-0.1.2-win32-x64.zip.sha256`：SHA-256 校验文件。
+- `DSH-Desktop-Bot-0.1.3-win32-x64.zip`：发布资产；
+- `DSH-Desktop-Bot-0.1.3-win32-x64.zip.sha256`：SHA-256 校验文件。
 
 发布包关闭了 asar（DSH profile 需要从普通文件路径加载包内 `runtime/`）。首次使用时可在引导页
 点击“一键配置运行环境”，或手动运行包内 `resources/app/scripts/install-profile.mjs` 把 runtime
@@ -126,8 +127,9 @@ npm run package:win
 
 ## 首次启动初始化
 
-Electron 壳首次启动（或「设置 → 关于 → 重新运行初始化」）会先显示引导页，完成前不启动 agent，
-`/api/models` 等接口返回 409。引导页可以：
+Electron 壳首次启动时会在**独立的初始化窗口**中显示引导页，完成前不会打开主工作台窗口，也不启动 agent
+（`/api/models` 等接口返回 409）。点击“开始使用”后初始化窗口关闭，主工作台窗口打开。
+「设置 → 关于 → 重新运行初始化」同样会打开独立的初始化窗口并关闭主窗口。引导页可以：
 
 - 自动检测 DeepSeek Harness；安装位置、配置名称等技术项收在“手动设置”里，可手动填写或粘贴 `DeepSeek Harness.exe` 路径；
 - 运行环境未就绪时，点击“一键配置运行环境”，自动新建专用 profile（默认 `clawdev`）并安装 runtime；
@@ -137,6 +139,7 @@ Electron 壳首次启动（或「设置 → 关于 → 重新运行初始化」�
 - 检测并选择默认模型，设置操作权限和外观（深色/浅色）；系统数据目录与自发反馈在设置中调整。
 
 完成后配置写入系统应用数据目录的 `settings.json`，再按选定的 DSH 目录和 profile 启动 runtime。
+如果重新初始化时直接关闭初始化窗口，应用会退出；历史对话与记忆仍保留，下次启动仍会进入初始化。
 
 ## 路径与配置
 

@@ -10,11 +10,11 @@
 ## 首次使用（推荐：引导页一键配置运行环境）
 
 1. 将压缩包解压到固定位置（例如 `D:\Apps`），会得到 `D:\Apps\DSH Desktop Bot-win32-x64`。安装 profile 后不要移动或重命名这个目录。
-2. 双击 `DSH Desktop Bot.exe`。在引导页确认 DeepSeek Harness 已被识别；如果还没有装好本应用 runtime 的 profile，点击 **一键配置运行环境**。默认使用 `clawdev` 配置，如需更换安装位置或配置名称，展开“手动设置”。
+2. 双击 `DSH Desktop Bot.exe`，会先打开**独立的初始化窗口**。在引导页确认 DeepSeek Harness 已被识别；如果还没有装好本应用 runtime 的 profile，点击 **一键配置运行环境**。默认使用 `clawdev` 配置，如需更换安装位置或配置名称，展开“手动设置”。
    程序会调用本机 DSH CLI 新建专用 profile 并挂载 runtime；只创建新 profile 或修复本应用已装 runtime 的 profile，不会修改其他已有 profile，也不会修改 DSH Desktop 保留的 `desktop`。
    新建 profile 请使用专用名称；`desktop` 和 `web`/`headless`/`acp`/`sdk` 等 DSH 内置模板名不能用于新建。
-3. 运行环境显示“已就绪”后，可点“测试连接”读取可用模型；也可以直接点“开始使用”，使用自动选择完成初始化。
-4. 之后可以在「设置 → 关于 → 重新运行初始化」重新配置。引导页只展示首次使用必要项；系统数据目录、自发反馈等可在设置中调整。
+3. 运行环境显示“已就绪”后，可点“测试连接”读取可用模型；也可以直接点“开始使用”，使用自动选择完成初始化。初始化窗口随后关闭，主工作台窗口打开。
+4. 之后可以在「设置 → 关于 → 重新运行初始化」重新配置；它也会打开独立的初始化窗口（主窗口随之关闭）。引导页只展示首次使用必要项；系统数据目录、自发反馈等可在设置中调整。
 
 ## 手动安装 / 使用已有 profile
 
@@ -32,11 +32,12 @@ $env:CLAW_DSH_ROOT = "D:\DeepSeek Harness"
 - 手动方式允许向已有 profile 添加 runtime（保留原有 bundles）或修复 runtime 链接；`desktop` 仍会被拒绝。
 - 安装失败时，若 profile 是本次新建的，程序会清理半成品，可直接重试；已有 profile 不会被自动删除。
 - 若此前打开过引导页，安装完成后可在“手动设置”里点击“重新检测”，或重新打开应用。
+- 重新初始化时如果直接关闭初始化窗口，应用会退出；历史对话和记忆不会丢失，下次启动仍会进入初始化。
 
 ## 注意
 
 - profile 里的 runtime 指向当前解压目录。**移动、重命名 `DSH Desktop Bot-win32-x64` 目录，或同时保留新旧两个解压目录时，需要重新执行安装（一键配置或手动脚本）**，让 profile 指向当前应用；指向旧目录的 profile 会被标记为未就绪。
 - 可执行文件未做代码签名；Windows SmartScreen 可能会提示，请确认来源后再运行。
 - 应用数据默认在 `%APPDATA%\DSH Desktop Bot\data`；默认工作区是 `%USERPROFILE%\.dsh-desktop-bot-worker`。
-- 这是早期版本。已知限制（本地 API 无调用方认证；权限档「自动执行」当前对应 DSH 的 `never`，需要审批的操作会被拒绝；vendor 许可待确认）见仓库的 `README.md` 与 `docs/test-rounds/round-21.md`；一键配置的边界见 `docs/test-rounds/round-22.md`；初始化页改版见 `docs/test-rounds/round-23.md`。
+- 这是早期版本。已知限制（本地 API 无调用方认证；权限档「自动执行」当前对应 DSH 的 `never`，需要审批的操作会被拒绝；vendor 许可待确认）见仓库的 `README.md` 与 `docs/test-rounds/round-21.md`；一键配置的边界见 `docs/test-rounds/round-22.md`；初始化页改版见 `docs/test-rounds/round-23.md`；独立初始化窗口见 `docs/test-rounds/round-24.md`。
 - 更多开发与配置说明见包内 `README.md` 和 `resources\app\docs\`；测试审计记录在仓库 `docs/test-rounds/`。
