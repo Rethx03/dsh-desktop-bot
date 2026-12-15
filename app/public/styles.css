@@ -1006,6 +1006,77 @@ code {
 .cm-agent { cursor: default; }
 .cm-agent:hover { background: transparent; }
 
+/* ---------------- 过程折叠栏 ---------------- */
+
+/* 一轮里的过程组件（工具调用、思考、确认、提问…）。
+   过程中（data-stage="live"）不显示栏头，和原来一样平铺；
+   轮次收尾（data-stage="done"）后收成一条胶囊栏，点开才看得到过程。 */
+.turn-group { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+
+.turn-group-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  align-self: flex-start;
+  max-width: 100%;
+  height: 30px;
+  padding: 0 11px 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--fill-subtle);
+  color: var(--muted);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+.turn-group-head:hover { background: var(--fill); border-color: var(--line-strong); color: var(--text); }
+.turn-group-head:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.turn-group-chev {
+  display: flex;
+  color: var(--faint);
+  transition: transform 200ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.turn-group[data-open='true'] .turn-group-chev { transform: rotate(180deg); }
+
+.turn-group-title { color: var(--value); }
+.turn-group-meta { min-width: 0; overflow: hidden; color: var(--faint); white-space: nowrap; text-overflow: ellipsis; }
+
+/* 收起 / 展开：和 claw-messages 的工具卡、思考块同一套 0fr ↔ 1fr 过渡。
+   收起要利落；展开得看得见过程——高度用平缓曲线放开，内容跟着淡入、轻微下滑到位，
+   不然第一帧就弹开大半，看起来像没有过渡。 */
+.turn-group-body {
+  display: grid;
+  grid-template-rows: 1fr;
+  transition: grid-template-rows 200ms cubic-bezier(0.4, 0, 0.2, 1);
+}
+.turn-group[data-open='false'] .turn-group-body { grid-template-rows: 0fr; }
+.turn-group[data-open='true'] .turn-group-body { transition: grid-template-rows 320ms cubic-bezier(0.4, 0, 0.2, 1); }
+
+.turn-group-clip { min-height: 0; overflow: hidden; visibility: visible; transition: visibility 0s; }
+/* 收起后不让里面的按钮进 Tab 序列 */
+.turn-group[data-open='false'] .turn-group-clip { visibility: hidden; transition: visibility 0s linear 200ms; }
+
+/* 回放已收尾的轮次：直接建成收起态，不播收起动画 */
+.turn-group[data-instant='true'] .turn-group-body,
+.turn-group[data-instant='true'] .turn-group-clip,
+.turn-group[data-instant='true'] .turn-group-inner { transition: none; }
+
+/* 栏内自带一条 claw-messages 流：布局规则和外层消息流保持一致 */
+.turn-group-inner {
+  min-height: 0;
+  opacity: 1;
+  transform: none;
+  transition: opacity 220ms ease 60ms, transform 300ms cubic-bezier(0.4, 0, 0.2, 1);
+}
+.turn-group[data-open='false'] .turn-group-inner {
+  opacity: 0;
+  transform: translateY(-6px);
+  transition: opacity 120ms ease, transform 120ms ease;
+}
+.turn-group-inner > * { flex: 0 0 auto; max-width: 100%; }
+
 /* ---------------- 问答卡（宿主自绘：多题 / 多选 / 自定义输入） ---------------- */
 
 .cm-question {
