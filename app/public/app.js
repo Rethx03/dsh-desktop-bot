@@ -299,15 +299,173 @@ function renderQuestionCard(message) {
   return box;
 }
 
-/** 回放/换主题时渲染一条消息；question 卡不走 claw-messages 的 renderer。 */
-function appendReplayMessage(message) {
-  if (message.kind === 'question') {
-    const node = renderQuestionCard(message);
-    streamEl.appendChild(node);
-    entryNodes.set(message.id, { node, question: true });
-    return;
+/* ---------------- 过程折叠栏 ---------------- */
+
+/**
+ * 一轮里的过程组件（工具调用、思考、确认、计划、提问…）收进同一个折叠栏：
+ * 过程中照常平铺，轮次收尾后默认收起，回复与回复之间就只剩文本。
+ * 文本、图片、总结、提示不进栏——内容始终直接可读。
+ */
+const PROCESS_KINDS = new Set(['thinking', 'tool', 'ask', 'plan', 'progress', 'agents', 'artifact', 'question']);
+
+/** 折叠栏上的统计文案，按这个顺序拼。 */
+const PROCESS_LABELS = [
+  ['tool', '次工具调用'],
+  ['thinking', '次思考'],
+  ['ask', '次确认'],
+  ['question', '个提问'],
+  ['plan', '份计划'],
+  ['progress', '条进度'],
+  ['agents', '个子代理'],
+  ['artifact', '个产物'],
+];
+
+const CHEVRON_ICON =
+  '<svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5 6 7.5 9 4.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+
+/** 轮次序号 → 该轮的过程折叠栏。 */
+const turnGroups = new Map();
+/** 消息 id → 所属轮次序号（换主题重建时按它归组）。 */
+const messageTurn = new Map();
+/** 已经收尾的轮次：重建时直接建成收起态。 */
+const endedTurns = new Set();
+let turnSeq = 0;
+
+function setGroupOpen(group, open) {
+  group.box.dataset.open = String(open);
+  group.head.setAttribute('aria-expanded', String(open));
+}
+
+function updateGroupMeta(group) {
+  const parts = [];
+  for (const [kind, unit] of PROCESS_LABELS) {
+    const count = group.counts.get(kind) ?? 0;
+    if (count > 0) parts.push(`${count} ${unit}`);
   }
-  stream.append(message);
+  group.meta.textContent = parts.join(' · ');
+}
+
+function createTurnGroup() {
+  const theme = streamEl.getAttribute('data-theme') ?? state?.settings?.theme ?? 'dark';
+  const box = document.createElement('section');
+  box.className = 'turn-group';
+  // live：过程中不显示栏头，和原来一样平铺；done：收尾后收成一条栏。
+  box.dataset.stage = 'live';
+  box.dataset.open = 'true';
+
+  const head = document.createElement('button');
+  head.type = 'button';
+  head.className = 'turn-group-head';
+  head.hidden = true;
+  head.setAttribute('aria-expanded', 'true');
+  const chev = document.createElement('span');
+  chev.className = 'turn-group-chev';
+  chev.innerHTML = CHEVRON_ICON;
+  const title = document.createElement('span');
+  title.className = 'turn-group-title';
+  title.textContent = '过程';
+  const meta = document.createElement('span');
+  meta.className = 'turn-group-meta';
+  head.append(chev, title, meta);
+
+  const body = document.createElement('div');
+  body.className = 'turn-group-body';
+  const clip = document.createElement('div');
+  clip.className = 'turn-group-clip';
+  const inner = document.createElement('div');
+  inner.className = 'turn-group-inner';
+  inner.setAttribute('data-theme', theme);
+  clip.appendChild(inner);
+  body.appendChild(clip);
+  box.append(head, body);
+
+  const group = {
+    box,
+    head,
+    meta,
+    inner,
+    counts: new Map(),
+    // 栏内自带一条 claw-messages 流：update / remove 按它自己的容器走，节点在栏里也不会失联。
+    stream: createStream(inner, { theme, markdown: true, textRenderer, onAction: handleAction }),
+  };
+  head.addEventListener('click', () => {
+    delete box.dataset.instant;
+    setGroupOpen(group, box.dataset.open !== 'true');
+  });
+  streamEl.appendChild(box);
+  return group;
+}
+
+/** 这一轮还有没结算的确认 / 提问：不能收起来，否则用户看不到要点的按钮。 */
+function turnHasPending(turn) {
+  return model.messages.some(
+    (message) =>
+      messageTurn.get(message.id) === turn &&
+      (message.kind === 'question' || message.kind === 'ask') &&
+      message.status === 'pending',
+  );
+}
+
+function turnGroupFor(turn, replay) {
+  const existing = turnGroups.get(turn);
+  if (existing) return existing;
+  const group = createTurnGroup();
+  turnGroups.set(turn, group);
+  if (replay && endedTurns.has(turn)) {
+    // 回放：这一轮早就收尾了，直接建成收起态，不播收起动画。
+    group.box.dataset.stage = 'done';
+    group.box.dataset.instant = 'true';
+    group.head.hidden = false;
+    setGroupOpen(group, turnHasPending(turn));
+  }
+  return group;
+}
+
+/** 一轮收尾：把本轮的过程组件收成一条栏。 */
+function settleTurnGroup() {
+  endedTurns.add(turnSeq);
+  const group = turnGroups.get(turnSeq);
+  if (!group || group.box.dataset.stage === 'done') return;
+  group.box.dataset.stage = 'done';
+  group.head.hidden = false;
+  updateGroupMeta(group);
+  setGroupOpen(group, turnHasPending(turnSeq));
+}
+
+/**
+ * 追加一条消息并登记它的节点。过程组件进所属轮次的折叠栏，其余直接进消息流。
+ * replay：回放 / 换主题重建，按消息的最终状态整条渲染，不走流式控制器。
+ */
+function appendEntry(message, { replay = false } = {}) {
+  const group = PROCESS_KINDS.has(message.kind) ? turnGroupFor(messageTurn.get(message.id) ?? turnSeq, replay) : null;
+  const s = group ? group.stream : ensureStream();
+  const host = group ? group.inner : streamEl;
+  let entry;
+  if (message.kind === 'question') {
+    // 问答卡是宿主自绘的，不走 claw-messages 的 renderer。
+    const node = renderQuestionCard(message);
+    host.appendChild(node);
+    entry = { node, question: true, stream: s };
+  } else if (!replay && message.kind === 'text' && message.role === 'bot') {
+    // bot 回复：不用 beginText（它流式阶段只写纯文本、结束才渲染 markdown），
+    // 而是维护 DOM 节点，边流边按节流重绘 markdown。
+    entry = { node: s.append(message), streamingMarkdown: true, messageId: message.id, timer: null, dirty: null, stream: s };
+  } else if (!replay && message.kind === 'thinking') {
+    // 思考中默认展开，结束（finish）时再收起。
+    const controller = s.beginThinking({ open: true });
+    if (message.text) controller.push(message.text);
+    entry = { controller, stream: s };
+  } else {
+    entry = { node: s.append(message), stream: s };
+  }
+  if (group) {
+    group.counts.set(message.kind, (group.counts.get(message.kind) ?? 0) + 1);
+    updateGroupMeta(group);
+    // 收尾后还漏进来一条过程组件：重新展开，别让它悄悄消失。
+    if (!replay && group.box.dataset.open !== 'true') setGroupOpen(group, true);
+  }
+  entryNodes.set(message.id, entry);
+  return entry;
 }
 
 function ensureStream(theme = state?.settings?.theme ?? 'dark') {
@@ -326,10 +484,11 @@ function resetStreamForTheme(theme) {
     stream = null;
   }
   entryNodes.clear();
+  turnGroups.clear();
   streamEl.innerHTML = '';
   streamEl.removeAttribute('data-theme');
   ensureStream(theme);
-  for (const message of model.messages) appendReplayMessage(message);
+  for (const message of model.messages) appendEntry(message, { replay: true });
   syncEmpty();
   rebuildPromptRail();
   stickToBottom(true);
@@ -341,29 +500,9 @@ function applyActions(actions) {
   for (const action of actions) {
     if (action.op === 'append') {
       const message = action.message;
-      if (message.kind === 'question') {
-        const node = renderQuestionCard(message);
-        streamEl.appendChild(node);
-        entryNodes.set(message.id, { node, question: true });
-        continue;
-      }
-      if (message.kind === 'text' && message.role === 'bot') {
-        // bot 回复：不用 beginText（它流式阶段只写纯文本、结束才渲染 markdown），
-        // 而是维护 DOM 节点，边流边按节流重绘 markdown。
-        const node = s.append(message);
-        entryNodes.set(message.id, { node, streamingMarkdown: true, messageId: message.id, timer: null, dirty: null });
-        continue;
-      }
-      if (message.kind === 'thinking') {
-        // 思考中默认展开，结束（finish）时再收起。
-        const controller = s.beginThinking({ open: true });
-        if (message.text) controller.push(message.text);
-        entryNodes.set(message.id, { controller });
-        continue;
-      }
+      messageTurn.set(message.id, turnSeq);
+      appendEntry(message);
       if (message.kind === 'text' && message.role === 'user') userAppended = true;
-      const node = s.append(message);
-      entryNodes.set(message.id, { node });
       continue;
     }
     if (action.op === 'push') {
@@ -402,12 +541,12 @@ function applyActions(actions) {
         entry.node = next;
         continue;
       }
-      if (entry.node) entry.node = s.update(entry.node, message);
+      if (entry.node) entry.node = (entry.stream ?? s).update(entry.node, message);
       continue;
     }
     if (action.op === 'remove') {
       const entry = entryNodes.get(action.id);
-      if (entry?.node) s.remove(entry.node);
+      if (entry?.node) (entry.stream ?? s).remove(entry.node);
       entryNodes.delete(action.id);
       continue;
     }
@@ -459,7 +598,7 @@ function redrawMarkdown(entry, message) {
   } catch (error) {
     console.error('流式重绘失败，改用整条替换', error);
   }
-  entry.node = stream.update(entry.node, message);
+  entry.node = (entry.stream ?? stream).update(entry.node, message);
   stickToBottom();
 }
 
@@ -544,10 +683,25 @@ async function openConversation(id) {
   if (activeConversationId !== id) return;
   model = new ChatModel();
   entryNodes.clear();
+  turnGroups.clear();
+  messageTurn.clear();
+  endedTurns.clear();
+  turnSeq = 0;
+  // 先把事件流跑一遍：记下每条消息属于哪一轮、哪些轮次已经收尾（决定回放时收不收起）。
+  const seen = new Set();
+  for (const event of events) {
+    if (event.kind === 'turn.started') turnSeq += 1;
+    model.apply(event);
+    for (const message of model.messages) {
+      if (seen.has(message.id)) continue;
+      seen.add(message.id);
+      messageTurn.set(message.id, turnSeq);
+    }
+    if (event.kind === 'turn.ended') endedTurns.add(turnSeq);
+  }
   ensureStream();
   stream.clear();
-  for (const event of events) model.apply(event);
-  for (const message of model.messages) appendReplayMessage(message);
+  for (const message of model.messages) appendEntry(message, { replay: true });
   syncEmpty();
   rebuildPromptRail();
   stickToBottom(true);
@@ -624,10 +778,15 @@ function connectEvents() {
   source.onmessage = (message) => {
     const event = JSON.parse(message.data);
     if (event.conversationId !== activeConversationId) return;
-    if (event.kind === 'turn.started') setRunning(true);
+    if (event.kind === 'turn.started') {
+      turnSeq += 1;
+      setRunning(true);
+    }
     applyActions(model.apply(event));
     renderAvatarState(event.kind);
     if (event.kind === 'turn.ended') {
+      // 本轮到此为止：把过程组件收成一条栏，最后的文本总结留在外面。
+      settleTurnGroup();
       setRunning(false);
       const afterText = event.afterTurn?.status === 'completed' ? String(event.afterTurn.output ?? '').trim() : '';
       if (event.ok && afterText && !/^无[\s。.!！]*$/.test(afterText)) {
@@ -664,6 +823,64 @@ function mountAvatar() {
   if (avatar) avatar.destroy();
   $('avatar').innerHTML = '';
   avatar = mountBlobMark($('avatar'), { ...avatarLook(), size: 132 });
+  wireAvatarGaze();
+}
+
+/* ---------------- 形象视线：跟随整个窗口 ---------------- */
+
+let gazeWired = false;
+/** 指针已经离开窗口；头像上的 pointerleave 可能先到也可能后到，用它决定要不要把方向补回去。 */
+let gazeOutside = false;
+
+/**
+ * blobmark 自己只在头像元素上听指针：指针一离开头像，视线就被清空回正。
+ * 这里把方向计算搬到窗口上——整屏移动指针，bot 都看着指针。
+ *
+ * 方向算法和库里一致：以头像中心为原点，除以「头像宽度 × 2」，y 轴取反，夹到 [-1, 1]。
+ */
+function wireAvatarGaze() {
+  const host = $('avatar');
+  const mark = () => host.querySelector('.blob-mark') ?? host;
+  const clamp = (value) => Math.max(-1, Math.min(1, value));
+  const look = (x, y) => {
+    const rect = mark().getBoundingClientRect();
+    const span = Math.max(rect.width, 1) * 2;
+    avatar?.gaze([clamp((x - (rect.left + rect.width / 2)) / span), clamp(-(y - (rect.top + rect.height / 2)) / span)]);
+  };
+
+  // 库在头像上自己绑的 pointerleave 会把视线清空；这个监听器注册得比它晚，
+  // 紧跟着按离开时的坐标把方向补回去（指针已经出了窗口就不补，让视线回正）。
+  mark().addEventListener('pointerleave', (event) => {
+    if (!gazeOutside) look(event.clientX, event.clientY);
+  });
+
+  if (gazeWired) return;
+  gazeWired = true;
+
+  // 指针事件可能比帧还密：攒到下一帧再算一次，别每个事件都重绘一遍 SVG。
+  let pending = null;
+  let frame = 0;
+  window.addEventListener(
+    'pointermove',
+    (event) => {
+      gazeOutside = false;
+      pending = { x: event.clientX, y: event.clientY };
+      if (frame) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        if (!pending) return;
+        const point = pending;
+        pending = null;
+        look(point.x, point.y);
+      });
+    },
+    { passive: true },
+  );
+  // 指针离开窗口（不是离开头像）：视线回正。
+  document.documentElement.addEventListener('pointerleave', () => {
+    gazeOutside = true;
+    avatar?.gaze(null);
+  });
 }
 
 /** 把形状、颜色落到所有形象上：左栏、设置里的预览、形状缩略图。 */
