@@ -1,18 +1,139 @@
-# DSH Desktop Bot
+<div align="center">
+  <img src="app/public/icon.png" width="88" alt="DSH Desktop Bot" />
+  <h1>DSH Desktop Bot</h1>
+  <p><strong>把 DeepSeek Harness 变成你的桌面助手。</strong></p>
+  <p>
+    一个不自己造 agent 内核的桌面客户端：会话、记忆、审批与回放留在本机产品层，<br />
+    真正的「执行」——工具、沙箱、模型、凭据——全部交给 DeepSeek Harness（DSH）。
+  </p>
+  <p>
+    <img src="https://img.shields.io/badge/version-0.1.4-10a37f?style=flat-square" alt="version 0.1.4" />
+    <img src="https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-4b5563?style=flat-square" alt="Windows 10/11 x64" />
+    <img src="https://img.shields.io/badge/node-%3E%3D22-4b5563?style=flat-square" alt="Node.js >= 22" />
+    <img src="https://img.shields.io/badge/tests-190%20passing-10a37f?style=flat-square" alt="190 tests passing" />
+  </p>
+</div>
 
-DSH Desktop Bot 是一个桌面助手；它不自己养 agent 内核，而是把 DeepSeek Harness（DSH）当执行引擎：
-**Bot 核心**通过一条 JSONL stdio 协议驱动 profile 里的 **claw-runtime**，runtime 在 DSH 进程内
-负责建会话、跑一轮、把过程翻译成帧。
+<p align="center">
+  <img src="docs/imgs/ui-workbench-v0.2.png" width="920" alt="主工作台：计划、进度、工具调用、产物与本轮总结卡片" />
+</p>
+<p align="center"><sub>主工作台：一次任务里的计划卡、进度卡、工具调用、产物与「本轮总结」。<br />截图由仓库自带的截图工具生成，演示数据来自 mock runtime，不调用模型。</sub></p>
 
-> 代码中的 `ClawCore` / `claw-runtime` / `clawdev` / `@claw/dsh-runtime` 是沿用的内部命名；产品名是 DSH Desktop Bot。
+## 这是什么
+
+DSH Desktop Bot 把 DSH 当执行引擎：Bot 核心（`src/core`）通过一条 stdin/stdout 上的 JSON Lines 协议，驱动装在 DSH profile 里的 `claw-runtime`；runtime 在 DSH 进程内建会话、跑一轮、把过程翻译成帧。应用自己不实现 agent 内核。
 
 ```
-工作区 UI ──► Bot 核心 (src/core) ──stdin/stdout JSONL──► claw-runtime (runtime/) ──► DSH 内核
-                    │                                              │
-                    └─ 会话/事件（产品态）                           └─ 工具/沙箱/模型/凭据（执行态）
+工作区 UI ──► Bot 核心 (src/core) ── stdin/stdout JSONL ──► claw-runtime (runtime/) ──► DSH 内核
+                    │                                                  │
+                    └─ 会话 / 事件 / 记忆 / 审批（产品态）               └─ 工具 / 沙箱 / 模型 / 凭据（执行态）
 ```
 
-## 目录
+| 留在本应用（产品态） | 交给 DSH（执行态） |
+| --- | --- |
+| 会话、episode 与事件回放 | 工具调用与沙箱 |
+| 记忆与上下文注入 | 模型与推理 |
+| 审批 / 追问的人机交互 | 账号登录态与凭据 |
+| 初始化引导、设置、附件 | 进程内 runtime（profile 插件） |
+
+这样分工的好处：换内核时 UI 订阅的事件词表不变（见 [docs/PROTOCOL.md](docs/PROTOCOL.md) §4），产品层的会话连续性、记忆和审计也不受执行端实现影响。
+
+> 命名：代码里的 `ClawCore` / `claw-runtime` / `clawdev` / `@claw/dsh-runtime` 是沿用的内部命名；产品名是 DSH Desktop Bot。
+
+## 功能一览
+
+| 能力 | 说明 |
+| --- | --- |
+| 首次启动引导 | 独立窗口，三步（运行环境 / 工作区 / 偏好设置）完成配置；完成前不启动 runtime |
+| 一键配置运行环境 | 调用本机 DSH CLI 新建专用 profile（默认 `clawdev`）并安装 runtime，不动其他 profile |
+| 对话工作台 | 单会话消息流：计划、进度、工具、产物、子代理、本轮总结卡片；流式 Markdown；输入框自动增高（最多 5 行） |
+| 审批与追问 | DSH 的 `approval/request` 与 `userQuestions` 经协议帧到宿主，UI 出卡片，决策回传 |
+| 附件 | 图片走 `saveImage`、文件走 `admitEncodedFile`，都变成 DSH 用户消息的内容块；支持拖拽与粘贴截图 |
+| 记忆与上下文 | 身份 / 状态 / 核心记忆注入 DSH；本轮召回与上一段交接作为 sourced 上下文消息注入 |
+| Episode 轮转 | 任务边界后懒切换到新 DSH session，带上状态、episode 摘要与记忆交接 |
+| 崩溃恢复与回放 | runtime 死亡后自动重启并用同一 `session_id` 冷恢复；事件落盘，重开即可渲染 |
+| 模型目录 | `listModels()` 返回 provider → model，引导页与设置页共用同一个下拉，不再硬编码 |
+| 权限两档 | 每次确认 / 自动执行（语义见「已知边界与限制」） |
+| 深浅主题 | 初始化与设置中切换 |
+
+### 界面
+
+**初始化窗口**：独立顶层窗口，整窗铺满；左侧品牌与步骤，右侧三段配置，窗口按钮在右上角。
+
+![初始化窗口](docs/imgs/ui-setup-wizard-v0.2.png)
+
+**设置 → 连接**：模型下拉与引导页的默认模型下拉是同一个组件（分组、键盘导航、ARIA 一致）。截图为 mock 模式。设置共五页：形象 / 常规 / 连接 / 权限 / 关于；系统数据目录在「关于」页可见，自发反馈开关在「常规」页。
+
+![设置-连接](docs/imgs/ui-settings-connection-v0.2.png)
+
+**浅色主题**：
+
+![浅色主题](docs/imgs/ui-theme-light-v0.3.png)
+
+## 快速启动
+
+### 1. 便携版（推荐）
+
+前置：Windows 10/11 x64；已安装完整的 DeepSeek Harness（当前在 0.3.0-rc.2 上验证）并已登录。
+
+1. 把 `DSH-Desktop-Bot-<version>-win32-x64.zip` 解压到固定目录（例如 `D:\Apps`）。**安装 profile 之后不要再移动或重命名解压目录**。
+2. 运行 `DSH Desktop Bot.exe`，会先打开独立的初始化窗口。
+3. 引导页确认 DSH 已被识别；没有可用 profile 就点「一键配置运行环境」（默认 `clawdev`，安装位置与配置名称收在「手动设置」里）。
+4. 运行环境显示「已就绪」后，可以点「测试连接」读取可用模型，也可以直接点「开始使用」。初始化窗口关闭，主工作台窗口打开。
+
+手动安装 profile 的脚本用法、移动目录后的处理和注意事项见 [docs/RELEASE.md](docs/RELEASE.md)。
+
+### 2. 从源码运行
+
+前置：Node.js ≥ 22；真实链路需要本机已装 DSH 并登录。
+
+```powershell
+npm ci                 # 安装依赖（electron、esbuild 与 vendor 包）
+npm run ui:build       # 打包 UI：app/public/bundle.js + bundle.css
+npm run ui:electron    # 启动桌面壳；首次运行进入初始化窗口
+```
+
+PATH 上没有 Node 时，可以用 DSH 自带的 Node（路径以实际安装目录为准）：
+
+```powershell
+$node = "$env:LOCALAPPDATA\Programs\DeepSeek Harness\resources\runtime\primary-runtime\dependencies\node\bin\node.exe"
+& $node app/build.mjs
+& $node electron/launch.mjs
+```
+
+不装 DSH、不调模型的调试方式：
+
+```powershell
+npm run ui:seed        # 用 mock runtime 造一份演示会话，写入 .tmp/ui-demo-data
+$env:CLAW_MOCK = '1'; $env:CLAW_UI_DATA = '.tmp/ui-demo-data'
+npm run ui:start       # 浏览器打开 http://127.0.0.1:8787
+```
+
+### 3. 测试
+
+```powershell
+npm test               # 190 项：单元 + 集成，全部跑在 mock runtime 上
+npm run test:unit      # 只跑单元测试
+npm run e2e:core       # 真实模型：走 ClawCore 门面的两轮对话
+npm run e2e:approval   # 真实模型：审批链路（--decision allow|allow_session|deny）
+```
+
+真实链路的 e2e 默认用 `deepseek-account` + `deepseek-flash`（复用桌面端登录态），可用 `CLAW_E2E_PROVIDER` / `CLAW_E2E_MODEL` 换模型；profile 用 `CLAW_DSH_PROFILE`（默认 `clawdev`）。
+
+## 首次启动初始化
+
+Electron 壳启动时按服务端状态决定开哪个窗口：需要初始化时**只**创建独立的 setup 窗口（1080×760，无边框），主工作台窗口在初始化完成后才打开；已完成初始化时直接创建主窗口。「设置 → 关于 → 重新运行初始化」会重置服务端状态、打开 setup 窗口并关闭主窗口。浏览器直接访问本地服务时，页面内仍保留 `setup-screen` 作为兜底。
+
+引导页可以：
+
+- 自动检测 DeepSeek Harness；找不到时「手动设置」自动展开，可手动选择或粘贴安装位置、填写配置名称；
+- 运行环境未就绪时点「一键配置运行环境」：调用本机 DSH CLI 新建专用 profile 并挂载 runtime。只创建新 profile，或修复本应用已装 runtime 的 profile；不会修改其他已有 profile，也不会修改 DSH Desktop 保留的 `desktop`。新建请用专用名称，`desktop` 与 `web` / `headless` / `acp` / `sdk` 等 DSH 内置模板名不能用于新建；
+- 选择工作区文件夹（默认 `~/.dsh-desktop-bot-worker`，不能放进源码仓库）；
+- 读取模型目录并选择默认模型，设置操作权限与外观。
+
+完成后配置写入系统应用数据目录的 `settings.json`，再按选定的 DSH 目录和 profile 启动 runtime。如果重新初始化时直接关闭 setup 窗口，应用会退出；历史对话与记忆仍保留，下次启动仍会进入初始化。
+
+## 架构与目录
 
 ```
 src/protocol/     线协议：命令构造、帧解析、事件翻译（唯一协议真相源）
@@ -20,70 +141,20 @@ src/core/         client（传输层）/ store（产品态 + episode）/ memory-
 src/ui/           纯 UI 逻辑：事件→消息折叠、工具名展示表
 runtime/          DSH profile bundle：热进程 JSONL 服务端
 app/              工作台：本地服务（API + SSE）+ claw-messages / blobmark 页面
-electron/         桌面壳：无边框窗口 + 窗口控制 + 本地服务装配
-scripts/          安装 profile、真实链路 e2e、核心级 e2e
+electron/         桌面壳：无边框窗口、窗口控制、独立初始化窗口、本地服务装配
+scripts/          安装 profile、三条真实链路 e2e、演示数据、Windows 打包
 test/             单元测试（协议/存储）+ 集成测试（client、core × mock runtime）
-docs/RELEASE.md   Windows 便携版安装与首次使用说明
-docs/PROTOCOL.md  线协议规格
-docs/CONTEXT.md   上下文、记忆分层与 episode 轮转
-docs/test-rounds/ 每轮测试记录（审计用）
+vendor/           离线依赖包：blobmark、claw-messages
 ```
 
-## 已跑通
+### 线协议
 
-- ✅ 热进程：一个 runtime 进程连续处理多轮，第二轮不再冷启动（~780ms vs ~3.3s）
-- ✅ 会话续接：应用生成 `session_id`，runtime 依据存在性 create / resume
-- ✅ 真实工具调用：模型调用 `write` 工具落盘，帧里能看到 `tool_call` / `tool_result`
-- ✅ 失败显形：resume 被拒、进程崩溃、握手超时、非法帧都有明确错误码，不静默降级
-- ✅ 审批桥：DSH 的 `approval/request` 瀑布 → `approval` 帧 → 宿主决策 → `allowed-once / rejected`；
-  allow 与 deny 两条真实路径都已验证
-- ✅ 崩溃恢复：runtime 死亡后自动重启，并用同一 `session_id` 冷恢复
-- ✅ 事件回放：`core.transcript()` 把落盘事件折叠成按轮次组织的视图，UI 重开可直接渲染
-- ✅ 模型目录：`core.listModels()` 返回 provider → model → 推理档位，UI 选择器不再硬编码
-- ✅ UI 门面：会话存储、串行调度、状态机（idle/running/broken/failed）、事件订阅
-- ✅ 上下文与记忆：DSH Desktop Bot 自有记忆层；身份 / 状态 / 核心记忆通过 DSH system prompt 注入，
-  本轮召回与上一段交接通过 sourced 上下文消息注入；真实模型已验证能读到记忆
-- ✅ 完整记忆管理：显式/规则自动捕获、自发反馈观察入库、置顶/编辑/归档/恢复/删除、
-  过期与重复整理、变更日志与撤销；由 DSH Desktop Bot 在后台自动维护，不占用设置页
-- ✅ Episode 轮转：任务边界后懒切换到新 DSH session，带上状态、episode 摘要与记忆交接；
-  轮换次数 / 空闲时间 / 显式 `newEpisode` 都可触发
-- ✅ 首次启动初始化：引导页以“运行环境 / 工作区 / 偏好设置”三步完成配置，安装位置、配置名称等技术项收在“手动设置”；
-  完成前不启动 runtime；系统数据目录与自发反馈在设置中调整
-- ✅ 一键配置运行环境：引导页调用本机 DSH CLI 新建专用 profile（默认 `clawdev`）并安装 runtime；
-  不修改其他已有 profile 或 DSH Desktop 保留的 `desktop`
-- ✅ 独立初始化窗口：首次使用和重新运行初始化时，引导页在单独窗口中打开；完成后切换到主工作台窗口
-- ✅ 路径配置化：系统数据放在平台应用数据目录，默认工作区是 `~/.dsh-desktop-bot-worker`；
-  DSH 目录、profile、工作区和主题从初始化写入的 `settings.json` 读取
-- ✅ 确定性测试：190 个用例跑在 mock runtime 上，不花钱、不碰真实用户目录
+- 唯一数据通路：stdin/stdout 上的 JSON Lines，一行一个 JSON 对象；一次进程生命周期内 `ready` 恰好一帧且必须是第一帧。
+- `session_id` 由宿主生成，runtime 依存在与否决定 create / resume；`resume` 被拒时整轮失败，不静默新建会话。
+- 同一时刻只允许一个进行中的 `execute`，第二个返回 `protocol_error{BUSY}`；`cancel` 早于 `session` 到达时由客户端记住并补发。
+- 帧表、命令表、时序规则、事件翻译表与错误码（`CLAW_*` 前缀）见 [docs/PROTOCOL.md](docs/PROTOCOL.md)。
 
-## UI 怎么接
-
-工作台已经可用（浏览器 + 本地服务）：
-
-```powershell
-& $node app/build.mjs          # 打包 UI
-& $node app/server.mjs         # 真实链路，http://127.0.0.1:8787
-$env:CLAW_MOCK='1'; & $node app/server.mjs   # mock 链路，不调模型
-& $node electron/launch.mjs    # 桌面壳（自动选随机端口）
-```
-
-页面里已有：首次启动初始化引导（`setup-screen`）、单会话工作区（claw-messages 消息流含审批卡）、
-blobmark 头像、设置五页（形象/常规/连接/权限/关于）、事件回放、自发反馈开关。左侧不再显示会话列表与「新对话」，
-设置里也不再提供记忆管理页；记忆由 DSH Desktop Bot 自动捕获、整理和注入。
-
-agent 的默认工作区是用户主目录下的 `.dsh-desktop-bot-worker`，**不在源码仓库里**；初始化向导和设置 → 权限 → 工作区都可以改，
-新对话生效（已有对话沿用创建时的目录）。
-
-输入框支持附图/附文件：图片走 DSH attachments 的 `saveImage`，文件走 `admitEncodedFile`，
-两者都会变成 DSH 用户消息的内容块（`{type:'image'|'file', attachment}`），不是应用自造的协议。
-支持拖拽和粘贴截图；文本区最高 5 行，超出滚动。
-
-附件落盘在数据目录的 `uploads/`（`app/server.mjs` 的 `/api/uploads/<file>` 提供回读），
-消息区的图片预览与历史回放都走这个 URL；`turn.started.attachments[]` 里带 `url`。
-
-应用图标：源图是 `build/icon-source.png`（来自 `docs/imgs/source-icon.png`），
-由 `python scripts/make-icon.py` 生成 `build/icon.ico`（多尺寸）、`build/icon.png`
-和 `app/public/icon.png`（浏览器 favicon）。Electron 窗口在 `electron/main.cjs` 里引用 `build/icon.ico`。
+### 核心 API（UI 接入路径）
 
 ```js
 import { ClawCore, ConversationStore, resolveLaunch } from './src/core/index.js';
@@ -103,12 +174,50 @@ core.cancel(conversation.id);    // 停止按钮
 await core.close();
 ```
 
-事件词表见 `docs/PROTOCOL.md` 的翻译表；核心额外产出 `turn.started`、`turn.ended`、
-`session.lost`、`approval.decided`。
+UI 只订阅 Claw 事件词表；核心额外产出 `turn.started`、`turn.ended`、`session.lost`、`approval.decided` 与 `turn.summary`。
 
-## 发布包（Windows 便携版）
+### 附件与本机数据
 
-先安装完整开发依赖（含 `electron` 与 `@electron/packager`），再在仓库根目录执行：
+- 附件落盘在数据目录的 `uploads/`，由 `app/server.mjs` 的 `/api/uploads/<file>` 回读；消息区预览与历史回放都走这个 URL，`turn.started.attachments[]` 里带 `url`。
+- 应用图标：源图 `build/icon-source.png`，由 `python scripts/make-icon.py` 生成 `build/icon.ico`（多尺寸）、`build/icon.png` 与 `app/public/icon.png`。
+
+## 记忆、上下文与 Episode
+
+「单会话、有状态」拆成三个对象：**conversation**（产品层唯一会话，UI 与事件流连续）、**episode**（内部一段 DSH session，可轮换）、**memory**（应用自己持有的长期记忆，跨 episode）。
+
+- 身份 / 规则（L0）进入 DSH system prompt section；当前状态（L1）与核心记忆（L2 pinned）作为动态 runtime context；普通记忆按当前用户输入做关键词召回，作为 sourced 的 user-role 上下文消息注入，不混入用户正文。
+- 一轮结束后自动更新：计划/进度写入状态；用户明确说「记住……」入库为核心记忆；规则抽取自我陈述。
+- Episode 轮转：轮换次数、空闲时间或显式 `newEpisode` 都会触发懒切换，新 session 的第一次请求带上交接摘要。
+
+完整分层、自动整理与撤销见 [docs/CONTEXT.md](docs/CONTEXT.md)。
+
+## 配置与路径
+
+| 用途 | 默认值 / 配置方式 |
+| --- | --- |
+| 系统数据目录 | `<平台应用数据目录>/DSH Desktop Bot/data`（Windows：`%APPDATA%\DSH Desktop Bot\data`） |
+| 默认工作区 | `~/.dsh-desktop-bot-worker`；初始化或「设置 → 权限 → 工作区」中修改，新对话生效 |
+| DSH 安装目录 | 初始化时选择/检测，保存为 `settings.dsh.installRoot` |
+| DSH profile | 初始化时选择，保存为 `settings.dsh.profile` |
+| 初始主题 | 初始化时选择，默认深色，保存为 `settings.theme` |
+
+开发与调试用的环境变量：
+
+| 变量 | 作用 |
+| --- | --- |
+| `CLAW_UI_DATA` | 数据目录；同时把 Electron 的 userData 落到该目录下的 `.electron-user-data` |
+| `CLAW_UI_PORT` | 本地服务端口（默认 `8787`，Electron 壳用随机端口） |
+| `CLAW_MOCK` / `CLAW_MOCK_MODE` | 使用 mock runtime / 选择其行为（`normal`、`rich`、`approval`、`crash` …） |
+| `CLAW_REQUIRE_SETUP` / `CLAW_SKIP_SETUP` | 强制进入 / 跳过初始化 |
+| `CLAW_DSH_ROOT` / `CLAW_DSH_PROFILE` / `CLAW_PROFILE` | 覆盖 DSH 安装目录与 profile |
+| `DSH_HOME` | DSH 的 profile 根目录（默认 `~/.dsh`） |
+| `CLAW_DEBUG_RUNTIME` | 把 runtime 的 stderr 透传到宿主 |
+| `CLAW_CAPTURE` / `CLAW_CAPTURE_JS` / `CLAW_CAPTURE_DELAY` | 截图工具：输出路径、执行脚本、截图前等待 |
+| `CLAW_URL_SUFFIX` | 追加到窗口 URL 的查询串（例如 `?settings&pane=connection`） |
+
+## 发布（Windows 便携版）
+
+先安装完整开发依赖（含 `electron` 与 `@electron/packager`），在仓库根目录执行：
 
 ```powershell
 npm run package:win
@@ -117,89 +226,58 @@ npm run package:win
 脚本会先构建 UI，再打包 Windows x64 便携版，并在 `release/` 写出：
 
 - `DSH Desktop Bot-win32-x64/`：可直接运行的目录（`DSH Desktop Bot.exe` 在顶层）；
-- `DSH-Desktop-Bot-0.1.4-win32-x64.zip`：发布资产；
-- `DSH-Desktop-Bot-0.1.4-win32-x64.zip.sha256`：SHA-256 校验文件。
+- `DSH-Desktop-Bot-<version>-win32-x64.zip`：发布资产；
+- `DSH-Desktop-Bot-<version>-win32-x64.zip.sha256`：SHA-256 校验文件。
 
-发布包关闭了 asar（DSH profile 需要从普通文件路径加载包内 `runtime/`）。首次使用时可在引导页
-点击“一键配置运行环境”，或手动运行包内 `resources/app/scripts/install-profile.mjs` 把 runtime
-安装到 DSH profile；具体步骤、解压目录移动后的注意事项和已知限制见
-[docs/RELEASE.md](docs/RELEASE.md)（压缩包顶层也会附带一份 `README-RELEASE.md`）。
+发布包关闭了 asar（DSH profile 需要从普通文件路径加载包内 `runtime/`）。首次使用时在引导页点「一键配置运行环境」，或手动运行包内 `resources/app/scripts/install-profile.mjs`。压缩包顶层附带一份 `README-RELEASE.md`；详细步骤见 [docs/RELEASE.md](docs/RELEASE.md)。
 
-## 首次启动初始化
+## 测试与验证
 
-Electron 壳首次启动时会在**独立的初始化窗口**中显示引导页，完成前不会打开主工作台窗口，也不启动 agent
-（`/api/models` 等接口返回 409）。点击“开始使用”后初始化窗口关闭，主工作台窗口打开。
-「设置 → 关于 → 重新运行初始化」同样会打开独立的初始化窗口并关闭主窗口。引导页可以：
+| 层 | 命令 | 说明 |
+| --- | --- | --- |
+| 单元 + 集成 | `npm test` | 190 项，全部跑在 mock runtime 上；不花钱、不碰真实用户目录 |
+| 核心 e2e | `npm run e2e:core` | 真实模型，走 UI 会用的 `ClawCore` 门面 |
+| 审批 e2e | `npm run e2e:approval` | 真实模型，验证审批帧到宿主、决策能回传 |
+| 传输层 e2e | `npm run e2e` | 真实模型，新会话 + 续接各一轮 |
 
-- 自动检测 DeepSeek Harness；安装位置、配置名称等技术项收在“手动设置”里，可手动填写或粘贴 `DeepSeek Harness.exe` 路径；
-- 运行环境未就绪时，点击“一键配置运行环境”，自动新建专用 profile（默认 `clawdev`）并安装 runtime；
-  只创建新 profile 或修复本应用已装 runtime 的 profile，不会修改其他已有 profile 或 DSH Desktop 保留的 `desktop`；
-  新建请使用专用名称（不要用 `web`/`headless` 等 DSH 内置模板名），并会校验 runtime 指向当前应用；
-- 选择工作区文件夹：默认 `~/.dsh-desktop-bot-worker`，不能放进源码仓库；
-- 检测并选择默认模型，设置操作权限和外观（深色/浅色）；系统数据目录与自发反馈在设置中调整。
+- 通过 `package.json` 的测试脚本运行时，`test/support/isolated-env.mjs` 会把 `HOME` / `USERPROFILE` / `APPDATA` / `LOCALAPPDATA` / `TEMP` / `DSH_HOME` 指向仓库外同级的 `.tmp/test-isolated-*`，并清掉继承的 `CLAW_*` 配置。直接运行 `node --test` 不会加载这层隔离，测试请走 `npm test` / `npm run test:*`。
+- 失败显形：resume 被拒、进程崩溃、握手超时、非法帧都有明确错误码，不静默降级。
+- 逐轮审计记录在 [docs/test-rounds/](docs/test-rounds/)；最近一次（v0.1.4）结论与证据见 [round-25.md](docs/test-rounds/round-25.md)。
+- README 里的截图可用仓库自带的截图工具复现（先 `npm run ui:seed` 造演示数据）：
 
-完成后配置写入系统应用数据目录的 `settings.json`，再按选定的 DSH 目录和 profile 启动 runtime。
-如果重新初始化时直接关闭初始化窗口，应用会退出；历史对话与记忆仍保留，下次启动仍会进入初始化。
+  ```powershell
+  $env:CLAW_MOCK = '1'; $env:CLAW_UI_DATA = '.tmp/ui-demo-data'
+  $env:CLAW_CAPTURE = 'docs/imgs/shot.png'
+  node electron/launch.mjs
+  ```
 
-## 路径与配置
+## 已知边界与限制
 
-DSH 安装目录、profile、工作区和主题不再写死在启动代码里。默认值与配置方式：
+| 边界 | 现状 |
+| --- | --- |
+| 并发 | 单进程单轮，第二个 `execute` 回 `CLAW_BUSY`；核心用队列串行化，UI 是单会话 |
+| 本地 API 认证 | 无调用方认证。只接受回环 `Host`、带 `Origin` 的请求必须同源；共享机器上其他本地进程仍可调用 `/api/*` |
+| 「自动执行」语义 | 当前映射到 DSH `approval_policy=never`，即自动拒绝需要审批的操作，而不是自动放行 |
+| 代码签名 | 可执行文件未签名，Windows SmartScreen 可能提示 |
+| 解压目录 | profile 里的 runtime 指向解压目录；移动、重命名或同时保留新旧两个目录后需要重新安装 profile |
+| vendor 许可 | `vendor/blobmark-0.4.0.tgz` 元数据为 `UNLICENSED`，公开或再分发前需确认；`claw-messages` 为 MIT |
+| 其他低优先级项 | 事件追加失败被核心吞掉；after-turn 观察文本会进入 episode 摘要；首次轮转失败后已存 handoff 不会重放；`scripts/install-profile.mjs` 的 profile 参数未校验；「记住…」可保存明文凭据；请求体无上限；未加 CSP |
 
-| 用途 | 默认值 / 配置方式 |
-|---|---|
-| 系统数据目录 | `<平台应用数据目录>/DSH Desktop Bot/data`（Windows：`%APPDATA%\DSH Desktop Bot\data`） |
-| 默认工作区 | `~/.dsh-desktop-bot-worker`；初始化或「设置 → 权限 → 工作区」中修改 |
-| DSH 安装目录 | 初始化时选择/检测，保存为 `settings.dsh.installRoot` |
-| DSH profile | 初始化时选择，保存为 `settings.dsh.profile` |
-| 初始主题 | 初始化时选择，默认深色，保存为 `settings.theme` |
-
-开发/调试可用 `CLAW_UI_DATA`、`CLAW_DSH_ROOT`、`CLAW_PROFILE`、`DSH_HOME` 覆盖对应默认值；
-设置 `CLAW_UI_DATA` 时，Electron 的 userData 也会落到该目录下的 `.electron-user-data`。
-
-## 快速开始
-
-若 PATH 上没有 Node，可用 DSH 自带的 Node（下面的路径以实际 DSH 安装目录为准）：
-
-```powershell
-$node = "$env:LOCALAPPDATA\Programs\DeepSeek Harness\resources\runtime\primary-runtime\dependencies\node\bin\node.exe"
-
-# 1. 可选：手工安装 runtime 到指定/已有 profile（默认 clawdev，幂等；引导页也可一键配置运行环境）
-& $node scripts/install-profile.mjs
-
-# 2. 打包 UI 并运行确定性测试（npm test 会先自动打包）
-& $node app/build.mjs
-& $node --import ./test/support/isolated-env.mjs --test "test/unit/*.test.mjs" "test/integration/*.test.mjs"
-
-# 3. 真实链路（会调用模型，约 6 秒）
-& $node scripts/e2e-real-runtime.mjs --report docs/test-rounds/artifacts/e2e-latest.json
-
-# 4. 走 Bot 核心门面的真实链路（UI 接入路径）
-& $node scripts/e2e-core.mjs --report docs/test-rounds/artifacts/core-e2e-latest.json
-
-# 5. 审批链路（让模型主动请求提权，验证宿主决策能回传）
-& $node scripts/e2e-approval.mjs --decision deny
-```
-
-真实链路默认用 `deepseek-account` + `deepseek-flash`（复用桌面端登录态）。
-换模型：`$env:CLAW_E2E_PROVIDER` / `$env:CLAW_E2E_MODEL`。
-
-## 已知边界
-
-| 边界 | 现状 | 下一步 |
-|---|---|---|
-| 审批 | 已接通：`approval/request` → 帧 → 宿主 → `allowed-once/rejected`；超时与 `allow_session` 已覆盖 | 追问卡（`userQuestions`） |
-| 并发 | 单进程单轮，第二个 `execute` 回 `CLAW_BUSY` | 多会话调度 |
-| 模型 | 目录已可读（`listModels`）；发送时仍需显式传入 | UI 选择器接线 |
-| 追问卡 | 协议未定义 | 与审批同一套桥 |
+完整清单与建议见 [docs/test-rounds/round-21.md](docs/test-rounds/round-21.md) §5。
 
 ## 约束
 
-- runtime 不从 npm 安装 `@deepseek-ai/*`：profile 的 `node_modules` 里没有它们，
-  运行时会从 DSH 安装目录以绝对 `file://` URL 动态导入（Electron 的 asar 支持）。
-  这是 profile 插件的硬约束，改动 `runtime/index.js` 时不要换成 bare import。
-- 通过 `package.json` 里的测试脚本运行时，会由 `test/support/isolated-env.mjs` 把
-  `HOME` / `USERPROFILE` / `APPDATA` / `TEMP` / `DSH_HOME` 指向仓库外同级的 `.tmp/test-isolated-*`，
-  并清掉继承的 `CLAW_*` 配置，不触碰真实用户目录或真实 DSH profile；
-  直接运行 `node --test` 不会加载这层隔离，测试请走 `npm test` / `npm run test:*`。
-  不要把 `~`、`$env:USERPROFILE` 或由它们拼出的目录当作递归删除目标。
+- runtime 不从 npm 安装 `@deepseek-ai/*`：profile 的 `node_modules` 里没有它们，运行时会从 DSH 安装目录以绝对 `file://` URL 动态导入（Electron 的 asar 支持）。这是 profile 插件的硬约束，改动 `runtime/index.js` 时不要换成 bare import。
 - 首次初始化写工作区前会校验 DSH 安装目录、profile runtime 和工作区路径；工作区不允许落在源码仓库里。
+- 不要把 `~`、`$env:USERPROFILE` 或由它们拼出的目录当作递归删除目标。
+
+## 文档索引
+
+| 文档 | 内容 |
+| --- | --- |
+| [docs/RELEASE.md](docs/RELEASE.md) | Windows 便携版：前置条件、首次使用、手动安装 profile、注意事项 |
+| [docs/PROTOCOL.md](docs/PROTOCOL.md) | 线协议 v1：帧、命令、时序规则、事件翻译表、错误码 |
+| [docs/CONTEXT.md](docs/CONTEXT.md) | 上下文、记忆分层与 episode 轮转 |
+| [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md) | 核心 + runtime 链路的验收记录（历史版本） |
+| [docs/ui/](docs/ui/) | 消息契约、设置评估 |
+| [docs/test-rounds/](docs/test-rounds/) | 每轮测试与审计记录 |
