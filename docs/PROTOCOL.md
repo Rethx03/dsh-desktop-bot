@@ -37,10 +37,10 @@ Claw 核心与 `claw-runtime`（跑在 DSH profile 里的插件）之间唯一�
 
 | type | 字段 | 说明 |
 |---|---|---|
-| `execute` | `v, type, request_id, session_id, cwd, prompt, model?{provider,id}, reasoning_effort?, approval_policy?, attachments?[]{kind,name,mediaType,data,url?}, context?{version?,identity,state,handoff?,recall?}` | `session_id` 由 **Claw 生成**；runtime 依存在与否决定 create / resume。`prompt` 仅在 `attachments` 非空时允许为空字符串。`attachments[].data` 是裸 base64（发 runtime）；`url` 是宿主落盘后的回读地址（只用于 turn.started 事件与 UI 展示）；image 走 `ctx.attachments.saveImage`，file 走 `admitEncodedFile`。`context` 见下 |
-| `cancel` | `v, type, request_id` | 只中止模型推进，不回滚已执行工具 |
+| `execute` | `v, type, request_id, session_id, cwd, prompt, model?{provider,id}, reasoning_effort?, approval_policy?, attachments?[]{kind,name,mediaType,data,url?}, context?{version?,identity,state,handoff?,recall?}, expect_existing?` | `session_id` 由 **Claw 生成**。`expect_existing: true` 表示宿主确认该 DSH 会话已经建立过（同一 episode 曾收到 `session` 帧）：runtime 找不到会话时必须报 `resume_rejected: true` 并整轮失败，**不得**静默新建；缺失或 `false`（首轮、轮转、reset 后的新 session，以及尚未建立过会话的失败轮次之后）才允许 create。`prompt` 仅在 `attachments` 非空时允许为空字符串。`attachments[].data` 是裸 base64（发 runtime）；`url` 是宿主落盘后的回读地址（只用于 turn.started 事件与 UI 展示）；image 走 `ctx.attachments.saveImage`，file 走 `admitEncodedFile`。`context` 见下 |
+| `cancel` | `v, type, request_id` | 中止当前 DSH 回合（映射为 `agent.cancel({ kind: 'user' })`），只中止模型推进，不回滚已执行工具；回合启动前到达的 cancel 会直接让本轮以 `cancelled` 结束 |
 | `approval_reply` | `v, type, approval_id, decision` | `allow ∈ allow / allow_session / deny` |
-| `question_reply` | `v, type, ask_id, answers[]{id, selected[], custom?}或 null` | null 表示用户未回答，runtime 交给下一个应答者 |
+| `question_reply` | `v, type, ask_id, answers[]{id, selected[], custom?}或 null` | 同一批里的每个问题都应带一条 `{id, selected[], custom?}`；跳过某题为 `{id, selected: []}`。null 表示整批未回答，runtime 交给下一个应答者 |
 | `models` | `v, type` | 请求模型目录 |
 | `shutdown` | `v, type` | 优雅退出 |
 
@@ -66,9 +66,12 @@ Claw 核心与 `claw-runtime`（跑在 DSH profile 里的插件）之间唯一�
 3. `request_id` 不匹配的帧丢弃。
 4. `cancel` 可能早于 `session` 到达（进程还在建会话）：**必须记住并在会话建立后补发**。
 5. 进程退出但没有 `result` → `MISSING_RESULT` 失败。
-6. `resume` 被拒（`result.resume_rejected === true`）→ **不得静默新建会话**，整轮失败。
+6. `resume` 被拒（`execute.expect_existing === true` 且 `result.resume_rejected === true`）→ **不得静默新建会话**，整轮失败。
 7. 同一时刻只允许一个进行中的 `execute`；第二个返回 `protocol_error{BUSY}`。
 8. 审批超时由 **host** 判定（默认 5 分钟），超时发 `deny`。
+9. 宿主发出 `cancel` 后，当前 execute 的最终 `result.status` 必须是 `cancelled`——即使 DSH 在取消生效前已经以 `completed` 结束；`turn/end.reason.kind` 只用于 `stop_reason` 与诊断。
+10. `execute.expect_existing` 缺失按 `false` 处理，兼容旧宿主；宿主与 runtime 应随应用一起升级。旧 runtime 不识别该字段时仍可能静默新建会话。
+11. runtime 只处理当前活动 request 的 `cancel`：活动请求存在时，带其他 `request_id` 的迟到 `cancel` 被忽略，不能取消正在进行的新一轮；没有活动请求时会先记下，由紧随其后的 `execute` 识别（与第 4 条一致）。
 
 ## 4. 翻译表（Claw 事件词表）
 

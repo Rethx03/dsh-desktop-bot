@@ -10,7 +10,7 @@
     <img src="https://img.shields.io/badge/version-0.1.4-10a37f?style=flat-square" alt="version 0.1.4" />
     <img src="https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-4b5563?style=flat-square" alt="Windows 10/11 x64" />
     <img src="https://img.shields.io/badge/node-%3E%3D22-4b5563?style=flat-square" alt="Node.js >= 22" />
-    <img src="https://img.shields.io/badge/tests-190%20passing-10a37f?style=flat-square" alt="190 tests passing" />
+    <img src="https://img.shields.io/badge/tests-210%20passing-10a37f?style=flat-square" alt="210 tests passing" />
   </p>
 </div>
 
@@ -112,7 +112,7 @@ npm run ui:start       # 浏览器打开 http://127.0.0.1:8787
 ### 3. 测试
 
 ```powershell
-npm test               # 190 项：单元 + 集成，全部跑在 mock runtime 上
+npm test               # 210 项：单元 + 集成（mock runtime + runtime/ 契约单测）
 npm run test:unit      # 只跑单元测试
 npm run e2e:core       # 真实模型：走 ClawCore 门面的两轮对话
 npm run e2e:approval   # 真实模型：审批链路（--decision allow|allow_session|deny）
@@ -150,8 +150,8 @@ vendor/           离线依赖包：blobmark、claw-messages
 ### 线协议
 
 - 唯一数据通路：stdin/stdout 上的 JSON Lines，一行一个 JSON 对象；一次进程生命周期内 `ready` 恰好一帧且必须是第一帧。
-- `session_id` 由宿主生成，runtime 依存在与否决定 create / resume；`resume` 被拒时整轮失败，不静默新建会话。
-- 同一时刻只允许一个进行中的 `execute`，第二个返回 `protocol_error{BUSY}`；`cancel` 早于 `session` 到达时由客户端记住并补发。
+- `session_id` 由宿主生成；只有同一 episode 真正建立过 DSH 会话（收到过 `session` 帧）的续接轮次才带 `expect_existing: true`，DSH 会话不存在时 runtime 回 `resume_rejected` 并整轮失败，不静默新建会话；首轮、轮转、重置后的首轮，以及还没建立过会话的失败轮次之后，都允许 create。
+- 同一时刻只允许一个进行中的 `execute`，第二个返回 `protocol_error{BUSY}`；`cancel` 会映射到 DSH 的 `agent.cancel({ kind: 'user' })` 立即中止回合，`cancel` 早于 `session` 到达时由客户端记住并补发。
 - 帧表、命令表、时序规则、事件翻译表与错误码（`CLAW_*` 前缀）见 [docs/PROTOCOL.md](docs/PROTOCOL.md)。
 
 ### 核心 API（UI 接入路径）
@@ -235,7 +235,7 @@ npm run package:win
 
 | 层 | 命令 | 说明 |
 | --- | --- | --- |
-| 单元 + 集成 | `npm test` | 190 项，全部跑在 mock runtime 上；不花钱、不碰真实用户目录 |
+| 单元 + 集成 | `npm test` | 210 项，不花钱、不碰真实用户目录；集成跑在 mock runtime 上，`runtime/` 的命令路由、取消与 resume 契约另有单测 |
 | 核心 e2e | `npm run e2e:core` | 真实模型，走 UI 会用的 `ClawCore` 门面 |
 | 审批 e2e | `npm run e2e:approval` | 真实模型，验证审批帧到宿主、决策能回传 |
 | 传输层 e2e | `npm run e2e` | 真实模型，新会话 + 续接各一轮 |
