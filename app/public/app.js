@@ -102,16 +102,6 @@ function handleAction(action) {
     }).catch((error) => notify(`审批失败：${error.message}`, { tone: 'fail' }));
     return;
   }
-  if (action.type === 'choice.pick') {
-    void api('/api/questions', {
-      method: 'POST',
-      body: JSON.stringify({
-        askId: action.item.id,
-        answers: [{ id: action.item.questionId, selected: [action.value] }],
-      }),
-    }).catch((error) => notify(`提交选择失败：${error.message}`, { tone: 'fail' }));
-    return;
-  }
   if (action.type === 'link.open') {
     openExternal(action.url);
     return;
@@ -123,6 +113,201 @@ function handleAction(action) {
   if (action.type === 'action' && action.label === '重试') {
     retryLastPrompt();
   }
+}
+
+/* ---------------- 问答卡 ---------------- */
+
+/** 结算态里把一条答案还原成可读文字；单选的 custom 会替代 selected。 */
+function questionAnswerText(answer) {
+  if (!answer) return '';
+  const parts = [];
+  if (Array.isArray(answer.selected) && answer.selected.length > 0) parts.push(answer.selected.join('、'));
+  if (typeof answer.custom === 'string' && answer.custom.trim() !== '') parts.push(answer.custom.trim());
+  return parts.join('；');
+}
+
+function questionStatusText(status) {
+  if (status === 'answered') return '已回答';
+  if (status === 'skipped') return '已跳过';
+  if (status === 'expired') return '已结束';
+  return '';
+}
+
+function setQuestionBusy(box, busy) {
+  for (const control of box.querySelectorAll('input, button')) control.disabled = busy;
+}
+
+/** 收集一张提问卡里的所有问题答案；没选的题提交为跳过形态 {id, selected: []}。 */
+function collectQuestionAnswers(message, box) {
+  return (message.questions ?? []).map((question, index) => {
+    const item = box.querySelector(`[data-question-index="${index}"]`);
+    const inputs = item
+      ? [...item.querySelectorAll('input[type="checkbox"]:checked, input[type="radio"]:checked')]
+      : [];
+    const selected = inputs.map((input) => input.value);
+    const custom = item?.querySelector('.cm-question-custom')?.value.trim() ?? '';
+    if (question.multiSelect === true) {
+      return { id: question.id, selected, ...(custom ? { custom } : {}) };
+    }
+    if (custom) return { id: question.id, selected: [], custom };
+    return { id: question.id, selected };
+  });
+}
+
+function submitQuestionAnswers(message, box, answers) {
+  setQuestionBusy(box, true);
+  void api('/api/questions', {
+    method: 'POST',
+    body: JSON.stringify({ askId: message.id, answers }),
+  }).catch((error) => {
+    setQuestionBusy(box, false);
+    notify(`提交回答失败：${error.message}`, { tone: 'fail' });
+  });
+}
+
+/**
+ * DSH 的 userQuestions 支持一题或多题、单选或多选、选项说明和自定义输入。
+ * claw-messages 的 choice 卡只有无状态单选，因此这里由宿主自己渲染表单，
+ * 一次提交完整的 answers 批次（每个问题都带 id）。
+ */
+function renderQuestionCard(message) {
+  const settled = message.status !== undefined && message.status !== 'pending';
+  const box = document.createElement('div');
+  box.className = 'cm-question';
+  box.dataset.status = message.status ?? 'pending';
+  box.dataset.askId = message.id;
+
+  const questions = message.questions ?? [];
+  const head = document.createElement('div');
+  head.className = 'cm-question-head';
+  const title = document.createElement('span');
+  title.className = 'cm-question-title';
+  title.textContent = questions.length > 1 ? `需要你回答 ${questions.length} 个问题` : '需要你回答';
+  head.appendChild(title);
+  const badge = document.createElement('span');
+  badge.className = 'cm-question-status';
+  badge.textContent = questionStatusText(message.status);
+  if (badge.textContent) head.appendChild(badge);
+  box.appendChild(head);
+
+  questions.forEach((question, index) => {
+    const item = document.createElement('div');
+    item.className = 'cm-question-item';
+    item.dataset.questionIndex = String(index);
+
+    if (question.header) {
+      const header = document.createElement('div');
+      header.className = 'cm-question-header';
+      header.textContent = question.header;
+      item.appendChild(header);
+    }
+    const text = document.createElement('div');
+    text.className = 'cm-question-text';
+    text.textContent = question.text || '需要你确认';
+    item.appendChild(text);
+    if (question.detail) {
+      const detail = document.createElement('div');
+      detail.className = 'cm-question-detail';
+      detail.textContent = question.detail;
+      item.appendChild(detail);
+    }
+
+    const answer = Array.isArray(message.answers)
+      ? message.answers.find((entry) => entry.id === question.id)
+      : null;
+    if (settled) {
+      const line = document.createElement('div');
+      line.className = 'cm-question-answer';
+      line.textContent = `回答：${questionAnswerText(answer) || '未回答'}`;
+      item.appendChild(line);
+      box.appendChild(item);
+      return;
+    }
+
+    const options = question.options ?? [];
+    if (options.length > 0) {
+      const list = document.createElement('div');
+      list.className = 'cm-question-options';
+      for (const option of options) {
+        const label = document.createElement('label');
+        label.className = 'cm-question-option';
+        const input = document.createElement('input');
+        input.type = question.multiSelect === true ? 'checkbox' : 'radio';
+        input.name = `question-${message.id}-${index}`;
+        input.value = option.label;
+        label.appendChild(input);
+        const body = document.createElement('span');
+        body.className = 'cm-question-option-body';
+        const name = document.createElement('span');
+        name.className = 'cm-question-option-label';
+        name.textContent = option.label;
+        body.appendChild(name);
+        if (option.description) {
+          const description = document.createElement('span');
+          description.className = 'cm-question-option-desc';
+          description.textContent = option.description;
+          body.appendChild(description);
+        }
+        label.appendChild(body);
+        list.appendChild(label);
+      }
+      item.appendChild(list);
+    }
+
+    const custom = document.createElement('input');
+    custom.type = 'text';
+    custom.className = 'cm-question-custom';
+    custom.placeholder = options.length > 0
+      ? (question.multiSelect === true ? '补充自定义回答（可选）' : '自定义回答（填写后替代选项）')
+      : '输入回答';
+    item.appendChild(custom);
+    box.appendChild(item);
+  });
+
+  if (!settled) {
+    const actions = document.createElement('div');
+    actions.className = 'cm-question-actions';
+    const submit = document.createElement('button');
+    submit.type = 'button';
+    submit.className = 'cm-question-submit';
+    submit.textContent = questions.length > 1 ? '提交全部回答' : '提交回答';
+    submit.addEventListener('click', () => {
+      submitQuestionAnswers(message, box, collectQuestionAnswers(message, box));
+    });
+    const skip = document.createElement('button');
+    skip.type = 'button';
+    skip.className = 'cm-question-skip';
+    skip.textContent = '跳过';
+    skip.addEventListener('click', () => {
+      submitQuestionAnswers(
+        message,
+        box,
+        (message.questions ?? []).map((question) => ({ id: question.id, selected: [] })),
+      );
+    });
+    actions.appendChild(submit);
+    actions.appendChild(skip);
+    if (questions.length > 1) {
+      const hint = document.createElement('span');
+      hint.className = 'cm-question-hint';
+      hint.textContent = '只回答其中几题也可以，未回答的按跳过提交';
+      actions.appendChild(hint);
+    }
+    box.appendChild(actions);
+  }
+
+  return box;
+}
+
+/** 回放/换主题时渲染一条消息；question 卡不走 claw-messages 的 renderer。 */
+function appendReplayMessage(message) {
+  if (message.kind === 'question') {
+    const node = renderQuestionCard(message);
+    streamEl.appendChild(node);
+    entryNodes.set(message.id, { node, question: true });
+    return;
+  }
+  stream.append(message);
 }
 
 function ensureStream(theme = state?.settings?.theme ?? 'dark') {
@@ -143,8 +328,8 @@ function resetStreamForTheme(theme) {
   entryNodes.clear();
   streamEl.innerHTML = '';
   streamEl.removeAttribute('data-theme');
-  const next = ensureStream(theme);
-  next.render(model.messages);
+  ensureStream(theme);
+  for (const message of model.messages) appendReplayMessage(message);
   syncEmpty();
   rebuildPromptRail();
   stickToBottom(true);
@@ -156,6 +341,12 @@ function applyActions(actions) {
   for (const action of actions) {
     if (action.op === 'append') {
       const message = action.message;
+      if (message.kind === 'question') {
+        const node = renderQuestionCard(message);
+        streamEl.appendChild(node);
+        entryNodes.set(message.id, { node, question: true });
+        continue;
+      }
       if (message.kind === 'text' && message.role === 'bot') {
         // bot 回复：不用 beginText（它流式阶段只写纯文本、结束才渲染 markdown），
         // 而是维护 DOM 节点，边流边按节流重绘 markdown。
@@ -205,6 +396,12 @@ function applyActions(actions) {
       const entry = entryNodes.get(action.id);
       const message = model.messages.find((item) => item.id === action.id);
       if (!entry || !message) continue;
+      if (entry.question) {
+        const next = renderQuestionCard(message);
+        entry.node.replaceWith(next);
+        entry.node = next;
+        continue;
+      }
       if (entry.node) entry.node = s.update(entry.node, message);
       continue;
     }
@@ -350,7 +547,7 @@ async function openConversation(id) {
   ensureStream();
   stream.clear();
   for (const event of events) model.apply(event);
-  stream.render(model.messages);
+  for (const message of model.messages) appendReplayMessage(message);
   syncEmpty();
   rebuildPromptRail();
   stickToBottom(true);

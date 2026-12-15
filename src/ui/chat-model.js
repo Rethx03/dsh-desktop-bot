@@ -37,6 +37,7 @@ export class ChatModel {
   #openThinking = null;
   #toolById = new Map();
   #askById = new Map();
+  #questionById = new Map();
   #agentsId = null;
   #failureId = null;
 
@@ -215,17 +216,39 @@ export class ChatModel {
 
       case 'question.asked': {
         const actions = this.#closeOpen();
-        const [first] = event.questions ?? [];
         const message = {
           id: event.askId,
-          kind: 'choice',
-          q: first?.text ?? '需要你确认',
-          options: first?.options ?? [],
-          questionId: first?.id ?? null,
+          kind: 'question',
+          askId: event.askId,
+          ...(event.turnId ? { turnId: event.turnId } : {}),
+          questions: (event.questions ?? []).map((question, index) => ({
+            id: question.id ?? String(index),
+            text: question.text ?? '',
+            detail: question.detail ?? '',
+            header: question.header ?? '',
+            options: (Array.isArray(question.optionDetails) && question.optionDetails.length > 0
+              ? question.optionDetails
+              : (question.options ?? []).map((label) => ({ label }))
+            ).map((option) => ({
+              label: String(option.label ?? ''),
+              ...(option.description ? { description: String(option.description) } : {}),
+            })),
+            multiSelect: question.multiSelect === true,
+          })),
+          status: 'pending',
         };
         this.#messages.push(message);
+        this.#questionById.set(message.id, message);
         actions.push({ op: 'append', message });
         return actions;
+      }
+
+      case 'question.decided': {
+        const message = this.#questionById.get(event.askId);
+        if (!message) return [];
+        message.status = event.answered === true ? 'answered' : 'skipped';
+        message.answers = Array.isArray(event.answers) ? event.answers : null;
+        return [{ op: 'update', id: message.id }];
       }
 
       case 'image.created': {
@@ -262,6 +285,12 @@ export class ChatModel {
               Object.assign(ask, { status: 'denied', reason: '已停止' });
               actions.push({ op: 'update', id: ask.id });
             }
+          }
+          for (const question of this.#questionById.values()) {
+            if (question.status !== 'pending') continue;
+            if (event.turnId && question.turnId && event.turnId !== question.turnId) continue;
+            question.status = 'expired';
+            actions.push({ op: 'update', id: question.id });
           }
         }
         if (event.status !== 'completed' && !event.resumeRejected) {
