@@ -8,6 +8,8 @@ import path from 'node:path';
 import { existsSync } from 'node:fs';
 import {
   DEFAULT_PROFILE_NAME,
+  DSH_CLI_PARTS,
+  DSH_EXE_NAME,
   detectDshInstallations,
   inspectDshInstall,
 } from './dsh-discovery.js';
@@ -38,24 +40,29 @@ function resolveRoot(installRoot) {
   return detected.root;
 }
 
-export function resolveLaunch({ installRoot = null, profile = DEFAULT_PROFILE } = {}) {
+/**
+ * DSH CLI 的直接启动信息（`--expose-internals <cli.js> <args>`），
+ * 不经过 dsh.cmd，避免 shell 解析参数；用于 profile 管理与启动 runtime。
+ */
+export function resolveDshCli({ installRoot = null } = {}) {
   const root = resolveRoot(installRoot);
-  const cli = path.join(
-    root,
-    'resources',
-    'app.asar',
-    'dsh',
-    'node_modules',
-    '@deepseek-ai',
-    'dsh-desktop-host',
-    'lib',
-    'cli.js',
-  );
+  const cli = path.join(root, ...DSH_CLI_PARTS);
   return {
-    command: path.join(root, 'DeepSeek Harness.exe'),
-    args: ['--expose-internals', cli, '--profile', profile],
+    root,
+    command: path.join(root, DSH_EXE_NAME),
+    args: ['--expose-internals', cli],
     env: { ELECTRON_RUN_AS_NODE: '1' },
     cwd: process.cwd(),
+  };
+}
+
+export function resolveLaunch({ installRoot = null, profile = DEFAULT_PROFILE } = {}) {
+  const cli = resolveDshCli({ installRoot });
+  return {
+    command: cli.command,
+    args: [...cli.args, '--profile', profile],
+    env: cli.env,
+    cwd: cli.cwd,
   };
 }
 

@@ -29,6 +29,8 @@ import {
   detectDshInstallations,
   inspectDshInstall,
   inspectDshProfile,
+  installDshBotProfile,
+  isReservedProfileName,
   readDshProfiles,
   resolveLaunch,
 } from '../src/core/index.js';
@@ -37,6 +39,7 @@ import { backupCorruptFile, writeFileAtomic } from '../src/core/fs-utils.js';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, '..');
 const publicDir = path.join(here, 'public');
+const repoRuntimeDir = path.join(repoRoot, 'runtime');
 
 const DEFAULT_SETTINGS = {
   theme: 'dark',
@@ -202,6 +205,7 @@ export async function startServer(options = {}) {
   const skipSetup = process.env.CLAW_SKIP_SETUP === '1';
   let setupRequired = !settings.setup?.completedAt && (forceSetup || (!mockMode && !skipSetup));
   let startupError = null;
+  let profileInstalling = false;
 
   let core = null;
   let coreKey = null;
@@ -310,7 +314,8 @@ export async function startServer(options = {}) {
 
   function setupDetectionPayload() {
     const detected = detectDshInstallations();
-    const profiles = readDshProfiles();
+    const profiles = readDshProfiles({ runtimeDir: repoRuntimeDir })
+      .filter((item) => !isReservedProfileName(item.name));
     const explicitRoot = configuredInstallRoot();
     const explicitInfo = explicitRoot ? inspectDshInstall(explicitRoot) : null;
     const savedRoot = String(settings.dsh?.installRoot ?? '').trim();
@@ -318,7 +323,8 @@ export async function startServer(options = {}) {
     const installRoot = explicitInfo?.valid
       ? explicitInfo.root
       : (savedRootInfo?.valid ? savedRootInfo.root : '') || detected[0]?.root || explicitInfo?.root || savedRootInfo?.root || '';
-    const profile = options.profile ?? chooseProfileName(profiles, {
+    const requestedProfile = options.profile && !isReservedProfileName(options.profile) ? options.profile : '';
+    const profile = requestedProfile || chooseProfileName(profiles, {
       env: process.env,
       saved: settings.dsh?.profile ?? '',
     });
@@ -399,13 +405,19 @@ export async function startServer(options = {}) {
         return json(res, 200, setupDetectionPayload());
       }
       if (pathname === '/api/setup/probe' && req.method === 'POST') {
+        if (profileInstalling) {
+          return json(res, 409, { error: '正在安装 Profile，请稍候…', code: 'CLAW_PROFILE_INSTALL_BUSY' });
+        }
         const body = await readBody(req);
         const rootInfo = inspectDshInstall(body.installRoot);
         if (!rootInfo.valid) {
           return json(res, 400, { error: rootInfo.errors.join('；') || 'DSH 安装目录无效', details: rootInfo });
         }
         const profile = String(body.profile ?? '').trim();
-        const profileInfo = inspectDshProfile(profile);
+        if (isReservedProfileName(profile)) {
+          return json(res, 400, { error: `Profile "${profile}" 由 DSH Desktop 保留，不能用于本应用`, code: 'PROFILE_RESERVED' });
+        }
+        const profileInfo = inspectDshProfile(profile, { runtimeDir: repoRuntimeDir });
         if (!profileInfo.ready) {
           return json(res, 400, { error: profileInfo.error ?? 'DSH profile 不可用', profile: profileInfo });
         }
@@ -417,14 +429,65 @@ export async function startServer(options = {}) {
           return json(res, 502, { error: `DSH 启动失败：${error?.message ?? error}`, code: error?.code ?? 'CLAW_DSH_START_FAILED' });
         }
       }
+      if (pathname === '/api/setup/install-profile' && req.method === 'POST') {
+        if (!setupRequired) {
+          return json(res, 409, { error: '初始化已完成，无需安装 profile', code: 'CLAW_SETUP_NOT_REQUIRED' });
+        }
+        if (profileInstalling) {
+          return json(res, 409, { error: '正在安装 Profile，请稍候…', code: 'CLAW_PROFILE_INSTALL_BUSY' });
+        }
+        profileInstalling = true;
+        try {
+          const body = await readBody(req);
+          const rootInfo = inspectDshInstall(body.installRoot);
+          if (!rootInfo.valid) {
+            return json(res, 400, { error: rootInfo.errors.join('；') || 'DSH 安装目录无效', details: rootInfo });
+          }
+          const result = await installDshBotProfile({
+            installRoot: rootInfo.root,
+            profile: body.profile,
+            runtimeDir: repoRuntimeDir,
+            allowExisting: false,
+          });
+          return json(res, 200, {
+            ok: true,
+            alreadyReady: result.alreadyReady,
+            bundleUpdated: result.bundleUpdated,
+            installRoot: result.installRoot,
+            profile: result.profile,
+            profileInfo: result.profileInfo,
+            detection: setupDetectionPayload(),
+          });
+        } catch (error) {
+          const code = typeof error?.code === 'string' ? error.code : 'PROFILE_INSTALL_FAILED';
+          const status = ['INVALID_INSTALL_ROOT', 'INVALID_PROFILE_NAME', 'INVALID_RUNTIME'].includes(code)
+            ? 400
+            : ['PROFILE_RESERVED', 'PROFILE_EXISTS', 'PROFILE_TEMPLATE_NAME'].includes(code)
+              ? 409
+              : 502;
+          return json(res, status, {
+            error: error?.message ?? String(error),
+            code,
+            ...(error?.details ? { details: error.details } : {}),
+          });
+        } finally {
+          profileInstalling = false;
+        }
+      }
       if (pathname === '/api/setup/complete' && req.method === 'POST') {
+        if (profileInstalling) {
+          return json(res, 409, { error: '正在安装 Profile，请稍候…', code: 'CLAW_PROFILE_INSTALL_BUSY' });
+        }
         const body = await readBody(req);
         const rootInfo = inspectDshInstall(body.installRoot);
         if (!rootInfo.valid) {
           return json(res, 400, { error: rootInfo.errors.join('；') || 'DSH 安装目录无效', details: rootInfo });
         }
         const profile = String(body.profile ?? '').trim();
-        const profileInfo = inspectDshProfile(profile);
+        if (isReservedProfileName(profile)) {
+          return json(res, 400, { error: `Profile "${profile}" 由 DSH Desktop 保留，不能用于本应用`, code: 'PROFILE_RESERVED' });
+        }
+        const profileInfo = inspectDshProfile(profile, { runtimeDir: repoRuntimeDir });
         if (!profileInfo.ready) {
           return json(res, 400, { error: profileInfo.error ?? 'DSH profile 不可用', profile: profileInfo });
         }

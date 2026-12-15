@@ -5,31 +5,38 @@
 ## 前置条件
 
 - Windows 10/11 x64。
-- 已安装 DeepSeek Harness（当前在 0.3.0-rc.2 上验证）。
-- 一个安装了 DSH Desktop Bot runtime 的 DSH profile。
+- 已安装完整的 DeepSeek Harness（当前在 0.3.0-rc.2 上验证；profile 安装需要安装目录内带 `resources/runtime` 的 pnpm，不完整的安装会被拒绝/忽略）。
 
-## 首次使用
+## 首次使用（推荐：引导页一键安装 Profile）
 
 1. 将压缩包解压到固定位置（例如 `D:\Apps`），会得到 `D:\Apps\DSH Desktop Bot-win32-x64`。安装 profile 后不要移动或重命名这个目录。
-2. 在解压目录的父目录（例如 `D:\Apps`）安装 profile runtime（幂等操作，只需首次使用或移动目录后执行）。包内已带脚本，可以用系统 Node，或使用 DSH 自带的 Node：
+2. 双击 `DSH Desktop Bot.exe`。在引导页确认 DSH 安装目录和 profile 名称（默认 `clawdev`）。
+   如果还没有装好本应用 runtime 的 profile，点击 **一键安装 Profile**。程序会调用本机 DSH CLI 新建专用 profile 并挂载 runtime；只创建新 profile 或修复本应用已装 runtime 的 profile，不会修改其他已有 profile，也不会修改 DSH Desktop 保留的 `desktop`。
+   新建 profile 请使用专用名称；`desktop` 和 `web`/`headless`/`acp`/`sdk` 等 DSH 内置模板名不能用于新建。
+3. Profile 显示就绪后，点击“检测并读取模型”，再按引导页完成初始化。
+4. 之后可以在「设置 → 关于 → 重新运行初始化」重新配置。
 
-   ```powershell
-   $node = "D:\DeepSeek Harness\resources\runtime\primary-runtime\dependencies\node\bin\node.exe"
-   $env:CLAW_DSH_ROOT = "D:\DeepSeek Harness"
-   & $node ".\DSH Desktop Bot-win32-x64\resources\app\scripts\install-profile.mjs"
-   ```
+## 手动安装 / 使用已有 profile
 
-   - 按实际路径调整 `$node` 和 `$env:CLAW_DSH_ROOT`；如果脚本能自动检测到 DSH 安装目录，可以省略 `CLAW_DSH_ROOT`。
-   - 默认安装到 `clawdev` profile；也可以在命令末尾追加 profile 名称。
-   - 使用系统 Node 时，把 `& $node` 换成 `node` 即可。
-3. 双击 `DSH Desktop Bot.exe`。
-4. 在首次启动向导中选择 DSH 安装目录、装有 runtime 的 profile、工作区、模型、权限和主题；完成后才会启动 agent。
-5. 之后可以在「设置 → 关于 → 重新运行初始化」重新配置。
+如果引导页一键安装不可用，或者你想把 runtime 安装到一个已有的 DSH profile，可以在解压目录的父目录（例如 `D:\Apps`）手动执行包内脚本。包内已带脚本，可以用系统 Node，或使用 DSH 自带的 Node：
+
+```powershell
+$node = "D:\DeepSeek Harness\resources\runtime\primary-runtime\dependencies\node\bin\node.exe"
+$env:CLAW_DSH_ROOT = "D:\DeepSeek Harness"
+& $node ".\DSH Desktop Bot-win32-x64\resources\app\scripts\install-profile.mjs"
+```
+
+- 按实际路径调整 `$node` 和 `$env:CLAW_DSH_ROOT`；如果脚本能自动检测到 DSH 安装目录，可以省略 `CLAW_DSH_ROOT`。
+- 默认安装到 `clawdev` profile；也可以在命令末尾追加 profile 名称。
+- 使用系统 Node 时，把 `& $node` 换成 `node` 即可。
+- 手动方式允许向已有 profile 添加 runtime（保留原有 bundles）或修复 runtime 链接；`desktop` 仍会被拒绝。
+- 安装失败时，若 profile 是本次新建的，程序会清理半成品，可直接重试；已有 profile 不会被自动删除。
+- 若此前打开过引导页，安装完成后可点击“重新自动检测”，或重新打开应用。
 
 ## 注意
 
-- profile 里的 runtime 指向当前解压目录。**移动或重命名 `DSH Desktop Bot-win32-x64` 目录后，需要重新执行第 2 步**。
+- profile 里的 runtime 指向当前解压目录。**移动、重命名 `DSH Desktop Bot-win32-x64` 目录，或同时保留新旧两个解压目录时，需要重新执行安装（一键安装或手动脚本）**，让 profile 指向当前应用；指向旧目录的 profile 会被标记为未就绪。
 - 可执行文件未做代码签名；Windows SmartScreen 可能会提示，请确认来源后再运行。
 - 应用数据默认在 `%APPDATA%\DSH Desktop Bot\data`；默认工作区是 `%USERPROFILE%\.dsh-desktop-bot-worker`。
-- 这是早期版本。已知限制（本地 API 无调用方认证；权限档「自动执行」当前对应 DSH 的 `never`，需要审批的操作会被拒绝；vendor 许可待确认）见仓库的 `README.md` 与 `docs/test-rounds/round-21.md`。
+- 这是早期版本。已知限制（本地 API 无调用方认证；权限档「自动执行」当前对应 DSH 的 `never`，需要审批的操作会被拒绝；vendor 许可待确认）见仓库的 `README.md` 与 `docs/test-rounds/round-21.md`；一键安装的边界见 `docs/test-rounds/round-22.md`。
 - 更多开发与配置说明见包内 `README.md` 和 `resources\app\docs\`；测试审计记录在仓库 `docs/test-rounds/`。

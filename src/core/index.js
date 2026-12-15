@@ -12,7 +12,8 @@ export {
   shouldRotateEpisode,
 } from './context.js';
 export { buildTranscript, recentTurns, totalUsage } from './history.js';
-export { resolveLaunch, resolveDshCmd, DEFAULT_PROFILE, DEFAULT_INSTALL_ROOT } from './launch.js';
+export { resolveLaunch, resolveDshCli, resolveDshCmd, DEFAULT_PROFILE, DEFAULT_INSTALL_ROOT } from './launch.js';
+export { installDshBotProfile, ProfileInstallError } from './profile-installer.js';
 export {
   APP_NAME,
   DATA_SUBDIR,
@@ -25,13 +26,20 @@ export {
   DSH_CMD_PARTS,
   DSH_CLI_PARTS,
   DSH_EXE_NAME,
+  DSH_PNPM_ENTRY_PARTS,
   RUNTIME_PACKAGE,
+  RESERVED_PROFILE_NAMES,
+  SHIPPED_PROFILE_NAMES,
   chooseProfileName,
   detectDshInstallations,
   dshCandidatePaths,
   dshHomePath,
   inspectDshInstall,
   inspectDshProfile,
+  isInstallableProfileName,
+  isReservedProfileName,
+  isShippedProfileName,
+  isValidProfileName,
   normalizeDshRoot,
   profileDirPath,
   readDshProfiles,

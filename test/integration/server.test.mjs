@@ -212,6 +212,8 @@ test('工作台静态页面可加载', async (t) => {
   assert.match(html, /id="setup-screen"/);
   assert.match(html, /id="setup-dsh-root"/);
   assert.match(html, /id="setup-profile"/);
+  assert.match(html, /id="setup-install-profile"/);
+  assert.match(html, /一键安装 Profile/);
   assert.match(html, /id="setup-workspace"/);
   assert.match(html, /id="setup-theme-seg"/);
   assert.match(html, /\.dsh-desktop-bot-worker/);

@@ -1356,7 +1356,8 @@ function setupResetModelSelect(label = '请先检测并读取模型') {
 
 function setupProfileHint(payload, profileName) {
   const name = String(profileName ?? '').trim();
-  if (!payload?.detected?.length) {
+  const rootValue = $('setup-dsh-root')?.value.trim() ?? '';
+  if (!rootValue && !payload?.detected?.length) {
     setupTone('setup-probe-status', '先指定 DSH 安装目录，再检测 profile 和模型');
     return;
   }
@@ -1364,13 +1365,21 @@ function setupProfileHint(payload, profileName) {
     setupTone('setup-probe-status', '请填写 DSH profile 名称', 'warn');
     return;
   }
+  if (name.toLowerCase() === 'desktop') {
+    setupTone('setup-probe-status', 'desktop 是 DSH Desktop 保留的 profile，请使用新名称（如 clawdev）', 'warn');
+    return;
+  }
   const profile = (payload.profiles ?? []).find((item) => item.name === name);
   if (!profile) {
-    setupTone('setup-probe-status', `未找到 profile "${name}"；请填写已准备好的 profile，或先安装 profile`, 'warn');
+    setupTone('setup-probe-status', `未找到 profile "${name}"；可点击下方“一键安装 Profile”创建专用 profile 并安装 runtime`, 'warn');
     return;
   }
   if (!profile.ready) {
-    setupTone('setup-probe-status', profile.error ?? `Profile "${name}" 尚未就绪`, 'warn');
+    const reason = profile.error ?? `Profile "${name}" 尚未就绪`;
+    const action = profile.hasRuntime
+      ? '可点击下方“一键安装 Profile”修复'
+      : '请换一个新 profile 名称，再点击“一键安装 Profile”';
+    setupTone('setup-probe-status', `${reason}；${action}`, 'warn');
     return;
   }
   setupTone('setup-probe-status', `Profile "${name}" 已就绪，可点击“检测并读取模型”校验连接`, 'ok');
@@ -1391,6 +1400,8 @@ async function wireSetup(initialState) {
   let latestModels = [];
   let probeSeq = 0;
   let setupBusy = false;
+  let profileInstalling = false;
+  let detectBusy = false;
 
   const paintSeg = (selector, key, value) => {
     for (const button of document.querySelectorAll(`${selector} .seg-item`)) {
@@ -1435,15 +1446,17 @@ async function wireSetup(initialState) {
     if (message) setupTone('setup-probe-status', message);
   };
 
-  const applyDetection = (payload, { initial = false } = {}) => {
+  const applyDetection = (payload, { initial = false, preserveSelection = false } = {}) => {
     detection = payload;
     populateProfiles(payload.profiles);
-    const root = payload.defaults?.installRoot ?? '';
-    if (root) $('setup-dsh-root').value = root;
-    else if (initial) $('setup-dsh-root').value = '';
-    if (payload.defaults?.profile) $('setup-profile').value = payload.defaults.profile;
-    if ((initial || !$('setup-workspace').value.trim()) && payload.defaults?.workspace) {
-      $('setup-workspace').value = payload.defaults.workspace;
+    if (!preserveSelection) {
+      const root = payload.defaults?.installRoot ?? '';
+      if (root) $('setup-dsh-root').value = root;
+      else if (initial) $('setup-dsh-root').value = '';
+      if (payload.defaults?.profile) $('setup-profile').value = payload.defaults.profile;
+      if ((initial || !$('setup-workspace').value.trim()) && payload.defaults?.workspace) {
+        $('setup-workspace').value = payload.defaults.workspace;
+      }
     }
     const detected = payload.detected ?? [];
     if (detected.length > 0) {
@@ -1460,7 +1473,10 @@ async function wireSetup(initialState) {
   };
 
   const detect = async ({ initial = false } = {}) => {
+    if (profileInstalling || setupBusy || detectBusy) return;
+    detectBusy = true;
     $('setup-detect').disabled = true;
+    $('setup-install-profile').disabled = true;
     if (!initial) setupTone('setup-detect-status', '正在检测 DSH…');
     setupError('');
     try {
@@ -1470,11 +1486,14 @@ async function wireSetup(initialState) {
       setupTone('setup-detect-status', `检测失败：${error.message}`, 'fail');
       setupError(`读取初始化配置失败：${error.message}`);
     } finally {
+      detectBusy = false;
       $('setup-detect').disabled = false;
+      if (!profileInstalling && !setupBusy) $('setup-install-profile').disabled = false;
     }
   };
 
   const probe = async () => {
+    if (profileInstalling || setupBusy || detectBusy) return;
     const installRoot = $('setup-dsh-root').value.trim();
     const profile = $('setup-profile').value.trim();
     if (!installRoot) {
@@ -1490,6 +1509,7 @@ async function wireSetup(initialState) {
     const seq = ++probeSeq;
     setupError('');
     $('setup-probe').disabled = true;
+    $('setup-install-profile').disabled = true;
     setupTone('setup-probe-status', '正在启动 DSH 并读取模型…');
     $('setup-model').disabled = true;
     try {
@@ -1516,12 +1536,64 @@ async function wireSetup(initialState) {
       setupError(`检测失败：${error.message}`);
       setupTone('setup-probe-status', `检测失败：${error.message}`, 'fail');
     } finally {
-      if (seq === probeSeq) $('setup-probe').disabled = false;
+      if (seq === probeSeq) {
+        $('setup-probe').disabled = false;
+        $('setup-install-profile').disabled = false;
+      }
+    }
+  };
+
+  const installProfile = async () => {
+    if (profileInstalling || setupBusy || detectBusy) return;
+    const installRoot = $('setup-dsh-root').value.trim();
+    const profile = $('setup-profile').value.trim();
+    if (!installRoot) {
+      setupError('请填写或选择 DSH 安装目录');
+      setupTone('setup-probe-status', '请先填写 DSH 安装目录', 'warn');
+      return;
+    }
+    if (!profile) {
+      setupError('请填写 DSH profile 名称');
+      setupTone('setup-probe-status', '请填写 DSH profile 名称', 'warn');
+      return;
+    }
+    profileInstalling = true;
+    setupError('');
+    const button = $('setup-install-profile');
+    button.disabled = true;
+    button.textContent = '正在安装 Profile…';
+    $('setup-probe').disabled = true;
+    $('setup-complete').disabled = true;
+    $('setup-detect').disabled = true;
+    $('setup-dsh-root').disabled = true;
+    $('setup-profile').disabled = true;
+    setupTone('setup-probe-status', `正在创建/安装 profile "${profile}"，需要几秒钟…`);
+    try {
+      const result = await api('/api/setup/install-profile', {
+        method: 'POST',
+        body: JSON.stringify({ installRoot, profile }),
+      });
+      if (result.detection) applyDetection(result.detection, { preserveSelection: true });
+      setupTone('setup-probe-status', result.alreadyReady
+        ? `Profile "${profile}" 已就绪，无需重复安装`
+        : `Profile "${profile}" 已创建并安装 runtime，请点击“检测并读取模型”校验连接`, 'ok');
+    } catch (error) {
+      setupError(`安装 Profile 失败：${error.message}`);
+      setupTone('setup-probe-status', `安装失败：${error.message}`, 'fail');
+    } finally {
+      profileInstalling = false;
+      button.disabled = false;
+      button.textContent = '一键安装 Profile';
+      $('setup-probe').disabled = false;
+      $('setup-complete').disabled = false;
+      $('setup-detect').disabled = false;
+      $('setup-dsh-root').disabled = false;
+      $('setup-profile').disabled = false;
     }
   };
 
   const complete = async () => {
-    if (setupBusy) return;
+    if (setupBusy || profileInstalling || detectBusy) return;
     const installRoot = $('setup-dsh-root').value.trim();
     const profile = $('setup-profile').value.trim();
     const workspace = $('setup-workspace').value.trim();
@@ -1549,6 +1621,8 @@ async function wireSetup(initialState) {
     setupError('');
     const button = $('setup-complete');
     button.disabled = true;
+    $('setup-install-profile').disabled = true;
+    $('setup-probe').disabled = true;
     button.textContent = '正在初始化…';
     try {
       await api('/api/setup/complete', { method: 'POST', body: JSON.stringify(payload) });
@@ -1556,6 +1630,8 @@ async function wireSetup(initialState) {
     } catch (error) {
       setupBusy = false;
       button.disabled = false;
+      $('setup-install-profile').disabled = false;
+      $('setup-probe').disabled = false;
       button.textContent = '完成初始化';
       setupError(`初始化失败：${error.message}`);
     }
@@ -1596,6 +1672,7 @@ async function wireSetup(initialState) {
   });
   $('setup-detect').addEventListener('click', () => void detect());
   $('setup-probe').addEventListener('click', () => void probe());
+  $('setup-install-profile').addEventListener('click', () => void installProfile());
   $('setup-complete').addEventListener('click', () => void complete());
 
   await detect({ initial: true });

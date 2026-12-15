@@ -49,9 +49,11 @@ docs/test-rounds/ 每轮测试记录（审计用）
   轮换次数 / 空闲时间 / 显式 `newEpisode` 都可触发
 - ✅ 首次启动初始化：引导页检测/手动指定 DSH 安装目录与 profile，校验并读取模型，
   配置默认工作区、权限、自发反馈和主题；完成前不启动 runtime
+- ✅ 一键安装 Profile：引导页调用本机 DSH CLI 新建专用 profile（默认 `clawdev`）并安装 runtime；
+  不修改其他已有 profile 或 DSH Desktop 保留的 `desktop`
 - ✅ 路径配置化：系统数据放在平台应用数据目录，默认工作区是 `~/.dsh-desktop-bot-worker`；
   DSH 目录、profile、工作区和主题从初始化写入的 `settings.json` 读取
-- ✅ 确定性测试：182 个用例跑在 mock runtime 上，不花钱、不碰真实用户目录
+- ✅ 确定性测试：190 个用例跑在 mock runtime 上，不花钱、不碰真实用户目录
 
 ## UI 怎么接
 
@@ -114,13 +116,13 @@ npm run package:win
 脚本会先构建 UI，再打包 Windows x64 便携版，并在 `release/` 写出：
 
 - `DSH Desktop Bot-win32-x64/`：可直接运行的目录（`DSH Desktop Bot.exe` 在顶层）；
-- `DSH-Desktop-Bot-0.1.0-win32-x64.zip`：发布资产；
-- `DSH-Desktop-Bot-0.1.0-win32-x64.zip.sha256`：SHA-256 校验文件。
+- `DSH-Desktop-Bot-0.1.1-win32-x64.zip`：发布资产；
+- `DSH-Desktop-Bot-0.1.1-win32-x64.zip.sha256`：SHA-256 校验文件。
 
-发布包关闭了 asar（DSH profile 需要从普通文件路径加载包内 `runtime/`）。首次使用前要先用
-包内 `resources/app/scripts/install-profile.mjs` 把 runtime 安装到 DSH profile；具体步骤、
-解压目录移动后的注意事项和已知限制见 [docs/RELEASE.md](docs/RELEASE.md)
-（压缩包顶层也会附带一份 `README-RELEASE.md`）。
+发布包关闭了 asar（DSH profile 需要从普通文件路径加载包内 `runtime/`）。首次使用时可在引导页
+点击“一键安装 Profile”，或手动运行包内 `resources/app/scripts/install-profile.mjs` 把 runtime
+安装到 DSH profile；具体步骤、解压目录移动后的注意事项和已知限制见
+[docs/RELEASE.md](docs/RELEASE.md)（压缩包顶层也会附带一份 `README-RELEASE.md`）。
 
 ## 首次启动初始化
 
@@ -129,6 +131,9 @@ Electron 壳首次启动（或「设置 → 关于 → 重新运行初始化」�
 
 - 自动检测 DeepSeek Harness 安装目录，也可以手动填写或直接粘贴 `DeepSeek Harness.exe` 路径；
 - 校验并选择已安装 DSH Desktop Bot runtime 的 DSH profile；
+- 没有可用 profile 时，可点击“一键安装 Profile”，自动新建专用 profile（默认 `clawdev`）并安装 runtime；
+  只创建新 profile 或修复本应用已装 runtime 的 profile，不会修改其他已有 profile 或 DSH Desktop 保留的 `desktop`；
+  新建请使用专用名称（不要用 `web`/`headless` 等 DSH 内置模板名），并会校验 runtime 指向当前应用；
 - 配置默认工作区：默认 `~/.dsh-desktop-bot-worker`，不能放进源码仓库；
 - 检测并选择默认模型，设置权限模式、自发反馈和初始主题（深色/浅色）。
 
@@ -156,7 +161,7 @@ DSH 安装目录、profile、工作区和主题不再写死在启动代码里。
 ```powershell
 $node = "$env:LOCALAPPDATA\Programs\DeepSeek Harness\resources\runtime\primary-runtime\dependencies\node\bin\node.exe"
 
-# 1. 安装 runtime 到选定的 DSH profile（默认 clawdev，幂等）
+# 1. 可选：手工安装 runtime 到指定/已有 profile（默认 clawdev，幂等；引导页也可一键安装）
 & $node scripts/install-profile.mjs
 
 # 2. 打包 UI 并运行确定性测试（npm test 会先自动打包）
