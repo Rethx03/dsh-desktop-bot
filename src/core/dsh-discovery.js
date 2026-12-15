@@ -36,7 +36,7 @@ export const DEFAULT_PROFILE_NAME = 'clawdev';
 const PROFILE_NAME_PATTERN = /^[A-Za-z0-9._-]+$/;
 const WINDOWS_RESERVED_DEVICE_PATTERN = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i;
 
-/** `desktop` 由 DSH Desktop 自己管理，不能作为应用内一键安装的目标。 */
+/** `desktop` 由 DSH Desktop 自己管理，不能作为应用内一键配置运行环境的目标。 */
 export const RESERVED_PROFILE_NAMES = Object.freeze(['desktop']);
 
 /** DSH 0.3.x 自带模板的 profile 名；新建这类名字会额外挂载 web/headless 等应用。 */
@@ -281,7 +281,7 @@ export function inspectDshProfile(profile, { env = process.env, homedir = os.hom
   else if (!bundleDeclared) error = `Profile "${name}" 声明了 runtime，但未启用 runtime bundle；请重新安装/修复 runtime`;
   else if (!runtimeLinked) error = `Profile "${name}" 的 runtime 链接不存在，请重新安装 profile`;
   else if (wantedRuntime && runtimeTargetMatches !== true) {
-    error = `Profile "${name}" 的 runtime 指向其他安装副本；请点击“一键安装 Profile”重新指向当前应用`;
+    error = `Profile "${name}" 的 runtime 指向其他安装副本；请点击“一键配置运行环境”重新指向当前应用`;
   }
   return {
     name,

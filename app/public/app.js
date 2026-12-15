@@ -1323,12 +1323,12 @@ function setupFillModelSelect(rows, current) {
   select.replaceChildren();
   const auto = document.createElement('option');
   auto.value = '';
-  auto.textContent = '自动选择（优先 deepseek-flash）';
+  auto.textContent = '自动选择（推荐）';
   select.appendChild(auto);
   for (const row of rows) {
     const option = document.createElement('option');
     option.value = JSON.stringify({ provider: row.provider, id: row.id });
-    option.textContent = `${row.group} · ${row.label} (${row.id})`;
+    option.textContent = row.group && row.group !== row.label ? `${row.group} · ${row.label}` : row.label;
     select.appendChild(option);
   }
   const saved = current ? JSON.stringify({ provider: current.provider, id: current.id }) : '';
@@ -1343,7 +1343,7 @@ function setupFillModelSelect(rows, current) {
   return select.value;
 }
 
-function setupResetModelSelect(label = '请先检测并读取模型') {
+function setupResetModelSelect(label = '自动选择（推荐）') {
   const select = $('setup-model');
   select.replaceChildren();
   const option = document.createElement('option');
@@ -1354,45 +1354,12 @@ function setupResetModelSelect(label = '请先检测并读取模型') {
   select.value = '';
 }
 
-function setupProfileHint(payload, profileName) {
-  const name = String(profileName ?? '').trim();
-  const rootValue = $('setup-dsh-root')?.value.trim() ?? '';
-  if (!rootValue && !payload?.detected?.length) {
-    setupTone('setup-probe-status', '先指定 DSH 安装目录，再检测 profile 和模型');
-    return;
-  }
-  if (!name) {
-    setupTone('setup-probe-status', '请填写 DSH profile 名称', 'warn');
-    return;
-  }
-  if (name.toLowerCase() === 'desktop') {
-    setupTone('setup-probe-status', 'desktop 是 DSH Desktop 保留的 profile，请使用新名称（如 clawdev）', 'warn');
-    return;
-  }
-  const profile = (payload.profiles ?? []).find((item) => item.name === name);
-  if (!profile) {
-    setupTone('setup-probe-status', `未找到 profile "${name}"；可点击下方“一键安装 Profile”创建专用 profile 并安装 runtime`, 'warn');
-    return;
-  }
-  if (!profile.ready) {
-    const reason = profile.error ?? `Profile "${name}" 尚未就绪`;
-    const action = profile.hasRuntime
-      ? '可点击下方“一键安装 Profile”修复'
-      : '请换一个新 profile 名称，再点击“一键安装 Profile”';
-    setupTone('setup-probe-status', `${reason}；${action}`, 'warn');
-    return;
-  }
-  setupTone('setup-probe-status', `Profile "${name}" 已就绪，可点击“检测并读取模型”校验连接`, 'ok');
-}
-
 async function wireSetup(initialState) {
   const settings = initialState.settings ?? {};
   const setupInfo = initialState.setup ?? {};
   document.querySelector('.workspace').hidden = true;
   $('setup-screen').hidden = false;
-  $('setup-data-dir').textContent = setupInfo.dataDir ?? '—';
   $('setup-workspace').value = settings.workspace ?? '';
-  $('setup-self-feedback').checked = settings.selfFeedback?.enabled !== false;
 
   let theme = settings.theme === 'light' ? 'light' : 'dark';
   let permission = settings.permission === 'never' ? 'never' : 'ask';
@@ -1402,6 +1369,9 @@ async function wireSetup(initialState) {
   let setupBusy = false;
   let profileInstalling = false;
   let detectBusy = false;
+  let probeBusy = false;
+  let envReady = false;
+  let envCanInstall = false;
 
   const paintSeg = (selector, key, value) => {
     for (const button of document.querySelectorAll(`${selector} .seg-item`)) {
@@ -1432,18 +1402,146 @@ async function wireSetup(initialState) {
     for (const profile of profiles ?? []) {
       const option = document.createElement('option');
       option.value = profile.name;
-      option.label = profile.ready ? 'runtime 已就绪' : (profile.error ?? '未就绪');
+      option.label = profile.ready ? '已就绪' : '未就绪';
       datalist.appendChild(option);
     }
   };
 
-  const invalidateProbe = (message = '') => {
+  const openManualSetup = () => {
+    const advanced = $('setup-advanced');
+    if (advanced) advanced.open = true;
+  };
+
+  const setEnvPill = (text, tone = 'idle') => {
+    const node = $('setup-env-state');
+    if (node) {
+      node.textContent = text;
+      node.dataset.tone = tone;
+    }
+    const card = $('setup-env-card');
+    if (card) card.dataset.state = tone;
+  };
+
+  const syncEnvUi = () => {
+    const installButton = $('setup-install-profile');
+    const rootValue = $('setup-dsh-root')?.value.trim() ?? '';
+    const profileName = $('setup-profile')?.value.trim() ?? '';
+    const canTryInstall = envCanInstall && Boolean(rootValue && profileName && profileName.toLowerCase() !== 'desktop');
+    if (installButton) {
+      installButton.hidden = !canTryInstall && !profileInstalling;
+      if (profileInstalling) {
+        installButton.textContent = '正在配置…';
+      } else {
+        installButton.textContent = envReady ? '重新配置' : '一键配置运行环境';
+        installButton.className = envReady ? 'btn btn--secondary btn--compact' : 'btn btn--primary btn--compact';
+      }
+    }
+    const probeButton = $('setup-probe');
+    if (probeButton) probeButton.hidden = !envReady;
+    const completeButton = $('setup-complete');
+    if (completeButton) {
+      completeButton.disabled = setupBusy || profileInstalling || detectBusy || probeBusy || !envReady;
+    }
+    const footNote = $('setup-foot-note');
+    if (footNote) {
+      footNote.textContent = envReady
+        ? '之后可随时在设置中修改'
+        : '完成运行环境配置后即可开始';
+    }
+  };
+
+  const applyEnvState = ({ ready = false, canInstall = true, pill = '', pillTone = 'idle', tone = '', message = '', openAdvanced = false } = {}) => {
+    envReady = Boolean(ready);
+    envCanInstall = Boolean(canInstall);
+    setEnvPill(pill, pillTone);
+    setupTone('setup-probe-status', message, tone);
+    if (openAdvanced) openManualSetup();
+    syncEnvUi();
+  };
+
+  function setupProfileHint(payload, profileName) {
+    const name = String(profileName ?? '').trim();
+    const rootValue = $('setup-dsh-root')?.value.trim() ?? '';
+    if (!rootValue) {
+      applyEnvState({
+        canInstall: false,
+        pill: '未找到',
+        pillTone: 'warn',
+        tone: 'warn',
+        message: '请手动选择安装位置',
+        openAdvanced: true,
+      });
+      return;
+    }
+    if (!name) {
+      applyEnvState({
+        canInstall: false,
+        pill: '待配置',
+        pillTone: 'warn',
+        tone: 'warn',
+        message: '请填写配置名称',
+        openAdvanced: true,
+      });
+      return;
+    }
+    if (name.toLowerCase() === 'desktop') {
+      applyEnvState({
+        canInstall: false,
+        pill: '不可用',
+        pillTone: 'warn',
+        tone: 'warn',
+        message: 'desktop 是保留名称，请更换',
+        openAdvanced: true,
+      });
+      return;
+    }
+    const profile = (payload?.profiles ?? []).find((item) => item.name === name);
+    if (!profile) {
+      applyEnvState({
+        pill: '待配置',
+        pillTone: 'idle',
+        tone: '',
+        message: '尚未配置运行环境',
+      });
+      return;
+    }
+    if (!profile.ready) {
+      if (profile.hasRuntime) {
+        applyEnvState({
+          pill: '需要修复',
+          pillTone: 'warn',
+          tone: 'warn',
+          message: '运行环境需要修复',
+        });
+      } else {
+        applyEnvState({
+          canInstall: false,
+          pill: '待修改',
+          pillTone: 'warn',
+          tone: 'warn',
+          message: '该配置名称已存在，请更换',
+          openAdvanced: true,
+        });
+      }
+      return;
+    }
+    applyEnvState({
+      ready: true,
+      canInstall: true,
+      pill: '已就绪',
+      pillTone: 'ok',
+      tone: 'ok',
+      message: '运行环境已就绪',
+    });
+  }
+
+  const invalidateProbe = () => {
     probeSeq += 1;
     latestModels = [];
-    setupResetModelSelect('请重新检测并读取模型');
+    setupResetModelSelect('自动选择（推荐）');
     $('setup-probe').disabled = false;
-    setupTone('setup-model-status', '检测成功后会列出可用模型；保留「自动选择」则由程序优先选择 deepseek-flash。');
-    if (message) setupTone('setup-probe-status', message);
+    $('setup-probe').textContent = '测试连接';
+    setupTone('setup-model-status', '环境有变化，重新测试连接后可更新模型。');
   };
 
   const applyDetection = (payload, { initial = false, preserveSelection = false } = {}) => {
@@ -1459,59 +1557,75 @@ async function wireSetup(initialState) {
       }
     }
     const detected = payload.detected ?? [];
+    const root = payload.defaults?.installRoot ?? detected[0]?.root ?? '';
     if (detected.length > 0) {
-      const extra = detected.length > 1 ? `（另发现 ${detected.length - 1} 个）` : '';
-      const warnings = detected[0].warnings?.length ? `；注意：${detected[0].warnings.join('；')}` : '';
-      setupTone('setup-detect-status', `已自动检测到 DSH：${detected[0].root}${extra}${warnings}`, 'ok');
+      const extra = detected.length > 1 ? `（另有 ${detected.length - 1} 处）` : '';
+      setupTone('setup-detect-status', `已找到：${root}${extra}`, 'ok');
+    } else if (root) {
+      setupTone('setup-detect-status', `当前使用：${root}`, 'ok');
     } else {
-      setupTone('setup-detect-status', '未自动检测到 DSH，请手动填写安装目录（包含 DeepSeek Harness.exe）', 'warn');
+      setupTone('setup-detect-status', '未找到 DeepSeek Harness', 'warn');
     }
+    $('setup-detect-status').title = root;
     latestModels = [];
-    setupResetModelSelect('请先检测并读取模型');
-    setupTone('setup-model-status', '检测成功后会列出可用模型；保留「自动选择」则由程序优先选择 deepseek-flash。');
+    setupResetModelSelect('自动选择（推荐）');
+    setupTone('setup-model-status', '连接后可选择具体模型。');
     setupProfileHint(payload, $('setup-profile').value.trim());
   };
 
   const detect = async ({ initial = false } = {}) => {
-    if (profileInstalling || setupBusy || detectBusy) return;
+    if (profileInstalling || setupBusy || detectBusy || probeBusy) return;
     detectBusy = true;
     $('setup-detect').disabled = true;
     $('setup-install-profile').disabled = true;
-    if (!initial) setupTone('setup-detect-status', '正在检测 DSH…');
+    setEnvPill('检测中', 'idle');
+    if (!initial) setupTone('setup-detect-status', '正在检测…');
     setupError('');
+    syncEnvUi();
     try {
       const payload = await api('/api/setup/detect');
       applyDetection(payload, { initial });
     } catch (error) {
-      setupTone('setup-detect-status', `检测失败：${error.message}`, 'fail');
-      setupError(`读取初始化配置失败：${error.message}`);
+      envReady = false;
+      envCanInstall = false;
+      setEnvPill('检测失败', 'fail');
+      setupTone('setup-detect-status', '未找到 DeepSeek Harness', 'warn');
+      setupTone('setup-probe-status', '无法读取初始化配置，请稍后重试', 'fail');
+      setupError(`无法读取初始化配置：${error.message}`);
+      openManualSetup();
     } finally {
       detectBusy = false;
       $('setup-detect').disabled = false;
-      if (!profileInstalling && !setupBusy) $('setup-install-profile').disabled = false;
+      $('setup-install-profile').disabled = false;
+      syncEnvUi();
     }
   };
 
   const probe = async () => {
-    if (profileInstalling || setupBusy || detectBusy) return;
+    if (profileInstalling || setupBusy || detectBusy || probeBusy) return;
     const installRoot = $('setup-dsh-root').value.trim();
     const profile = $('setup-profile').value.trim();
     if (!installRoot) {
-      setupError('请填写或选择 DSH 安装目录');
-      setupTone('setup-probe-status', '请先填写 DSH 安装目录', 'warn');
+      openManualSetup();
+      $('setup-dsh-root').focus();
+      setupTone('setup-probe-status', '请先选择安装位置', 'warn');
       return;
     }
     if (!profile) {
-      setupError('请填写 DSH profile 名称');
-      setupTone('setup-probe-status', '请填写 DSH profile 名称', 'warn');
+      openManualSetup();
+      $('setup-profile').focus();
+      setupTone('setup-probe-status', '请先填写配置名称', 'warn');
       return;
     }
+    probeBusy = true;
     const seq = ++probeSeq;
     setupError('');
     $('setup-probe').disabled = true;
+    $('setup-probe').textContent = '测试中…';
     $('setup-install-profile').disabled = true;
-    setupTone('setup-probe-status', '正在启动 DSH 并读取模型…');
+      setupTone('setup-probe-status', '正在测试连接…');
     $('setup-model').disabled = true;
+    syncEnvUi();
     try {
       const result = await api('/api/setup/probe', {
         method: 'POST',
@@ -1521,84 +1635,95 @@ async function wireSetup(initialState) {
       latestModels = setupModelRows(result.providers);
       const selected = setupFillModelSelect(latestModels, settings.model);
       if (latestModels.length > 0) {
-        setupTone('setup-probe-status', `连接成功，读取到 ${latestModels.length} 个模型`, 'ok');
+        setupTone('setup-probe-status', `连接成功，发现 ${latestModels.length} 个可用模型`, 'ok');
         setupTone('setup-model-status', selected
-          ? '已读取模型，可修改默认值；也可以保留「自动选择」。'
-          : '已读取模型；保留「自动选择」将由程序按优先级选择。');
+          ? '已读取模型，可修改默认值。'
+          : '已读取模型；保留自动选择即可。');
       } else {
-        setupTone('setup-probe-status', '连接成功，但没有读取到模型；完成初始化后可在「设置 → 连接」重试', 'warn');
-        setupTone('setup-model-status', '当前没有可选模型，将使用自动选择。', 'warn');
+        setupTone('setup-probe-status', '连接成功，但没有可用模型', 'warn');
+        setupTone('setup-model-status', '将使用自动选择。', 'warn');
       }
     } catch (error) {
       if (seq !== probeSeq) return;
       latestModels = [];
-      setupResetModelSelect('检测失败，请修正后重试');
-      setupError(`检测失败：${error.message}`);
-      setupTone('setup-probe-status', `检测失败：${error.message}`, 'fail');
+      setupResetModelSelect('自动选择（推荐）');
+      setupTone('setup-model-status', '仍可使用自动选择。', 'warn');
+      setupError(`连接失败：${error.message}`);
+        setupTone('setup-probe-status', '连接失败，请重试', 'fail');
     } finally {
-      if (seq === probeSeq) {
-        $('setup-probe').disabled = false;
-        $('setup-install-profile').disabled = false;
-      }
+      probeBusy = false;
+      $('setup-probe').disabled = false;
+      $('setup-probe').textContent = '测试连接';
+      $('setup-install-profile').disabled = false;
+      syncEnvUi();
     }
   };
 
   const installProfile = async () => {
-    if (profileInstalling || setupBusy || detectBusy) return;
+    if (profileInstalling || setupBusy || detectBusy || probeBusy) return;
     const installRoot = $('setup-dsh-root').value.trim();
     const profile = $('setup-profile').value.trim();
     if (!installRoot) {
-      setupError('请填写或选择 DSH 安装目录');
-      setupTone('setup-probe-status', '请先填写 DSH 安装目录', 'warn');
+      openManualSetup();
+      $('setup-dsh-root').focus();
+      setupTone('setup-probe-status', '请先选择安装位置', 'warn');
       return;
     }
     if (!profile) {
-      setupError('请填写 DSH profile 名称');
-      setupTone('setup-probe-status', '请填写 DSH profile 名称', 'warn');
+      openManualSetup();
+      $('setup-profile').focus();
+      setupTone('setup-probe-status', '请先填写配置名称', 'warn');
       return;
     }
     profileInstalling = true;
     setupError('');
     const button = $('setup-install-profile');
     button.disabled = true;
-    button.textContent = '正在安装 Profile…';
     $('setup-probe').disabled = true;
-    $('setup-complete').disabled = true;
     $('setup-detect').disabled = true;
     $('setup-dsh-root').disabled = true;
     $('setup-profile').disabled = true;
-    setupTone('setup-probe-status', `正在创建/安装 profile "${profile}"，需要几秒钟…`);
+    setEnvPill('配置中', 'idle');
+    setupTone('setup-probe-status', '正在配置运行环境…');
+    syncEnvUi();
     try {
       const result = await api('/api/setup/install-profile', {
         method: 'POST',
         body: JSON.stringify({ installRoot, profile }),
       });
       if (result.detection) applyDetection(result.detection, { preserveSelection: true });
+      setEnvPill('已就绪', 'ok');
       setupTone('setup-probe-status', result.alreadyReady
-        ? `Profile "${profile}" 已就绪，无需重复安装`
-        : `Profile "${profile}" 已创建并安装 runtime，请点击“检测并读取模型”校验连接`, 'ok');
+        ? '运行环境已就绪'
+        : '运行环境配置完成，可以开始使用了', 'ok');
     } catch (error) {
-      setupError(`安装 Profile 失败：${error.message}`);
-      setupTone('setup-probe-status', `安装失败：${error.message}`, 'fail');
+      setupProfileHint(detection, $('setup-profile').value.trim());
+      setupTone('setup-probe-status', '配置失败，请重试或手动设置', 'fail');
+      setupError(`配置运行环境失败：${error.message}`);
+      openManualSetup();
     } finally {
       profileInstalling = false;
       button.disabled = false;
-      button.textContent = '一键安装 Profile';
       $('setup-probe').disabled = false;
-      $('setup-complete').disabled = false;
       $('setup-detect').disabled = false;
       $('setup-dsh-root').disabled = false;
       $('setup-profile').disabled = false;
+      syncEnvUi();
     }
   };
 
   const complete = async () => {
-    if (setupBusy || profileInstalling || detectBusy) return;
+    if (setupBusy || profileInstalling || detectBusy || probeBusy) return;
     const installRoot = $('setup-dsh-root').value.trim();
     const profile = $('setup-profile').value.trim();
     const workspace = $('setup-workspace').value.trim();
-    if (!installRoot || !profile || !workspace) {
-      setupError('请填写 DSH 安装目录、profile 和工作区');
+    if (!installRoot || !profile) {
+      setupError('请先完成运行环境配置');
+      openManualSetup();
+      return;
+    }
+    if (!workspace) {
+      setupError('请选择工作区文件夹');
       return;
     }
     const payload = {
@@ -1607,7 +1732,7 @@ async function wireSetup(initialState) {
       workspace,
       theme,
       permission,
-      selfFeedback: { enabled: $('setup-self-feedback').checked },
+      selfFeedback: { enabled: settings.selfFeedback?.enabled !== false },
     };
     const modelValue = $('setup-model').value;
     if (modelValue) {
@@ -1623,20 +1748,30 @@ async function wireSetup(initialState) {
     button.disabled = true;
     $('setup-install-profile').disabled = true;
     $('setup-probe').disabled = true;
-    button.textContent = '正在初始化…';
+    button.textContent = '正在启动…';
+    syncEnvUi();
     try {
       await api('/api/setup/complete', { method: 'POST', body: JSON.stringify(payload) });
       location.reload();
     } catch (error) {
       setupBusy = false;
-      button.disabled = false;
+      button.textContent = '开始使用';
       $('setup-install-profile').disabled = false;
       $('setup-probe').disabled = false;
-      button.textContent = '完成初始化';
-      setupError(`初始化失败：${error.message}`);
+      setupError(`启动失败：${error.message}`);
+      syncEnvUi();
     }
   };
 
+  for (const button of document.querySelectorAll('[data-setup-step]')) {
+    button.addEventListener('click', () => {
+      for (const item of document.querySelectorAll('[data-setup-step]')) {
+        item.classList.toggle('is-active', item === button);
+      }
+      const target = document.getElementById(`setup-step-${button.dataset.setupStep}`);
+      target?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+  }
   for (const button of document.querySelectorAll('#setup-theme-seg .seg-item')) {
     button.addEventListener('click', () => applyTheme(button.dataset.theme));
   }
@@ -1645,29 +1780,29 @@ async function wireSetup(initialState) {
   }
   $('setup-dsh-browse').addEventListener('click', async () => {
     const picked = await window.clawShell.chooseDirectory({
-      title: '选择 DSH 安装目录',
+      title: '选择 DeepSeek Harness 文件夹',
       defaultPath: $('setup-dsh-root').value.trim() || undefined,
     });
     if (!picked) return;
     $('setup-dsh-root').value = picked;
-    invalidateProbe('安装目录已修改，请重新检测并读取模型');
-    setupTone('setup-detect-status', '路径已手动修改，点击“检测并读取模型”校验', '');
+    invalidateProbe();
+    setupTone('setup-detect-status', '位置已修改，点击“重新检测”确认', '');
     setupProfileHint(detection, $('setup-profile').value.trim());
   });
   $('setup-workspace-browse').addEventListener('click', async () => {
     const picked = await window.clawShell.chooseDirectory({
-      title: '选择工作区目录',
+      title: '选择工作区文件夹',
       defaultPath: $('setup-workspace').value.trim() || undefined,
     });
     if (picked) $('setup-workspace').value = picked;
   });
   $('setup-dsh-root').addEventListener('input', () => {
-    invalidateProbe('安装目录已修改，请重新检测并读取模型');
-    setupTone('setup-detect-status', '路径已手动修改，点击“检测并读取模型”校验');
+    invalidateProbe();
+    setupTone('setup-detect-status', '位置已修改，点击“重新检测”确认');
     setupProfileHint(detection, $('setup-profile').value.trim());
   });
   $('setup-profile').addEventListener('input', () => {
-    invalidateProbe('Profile 已修改，请重新检测并读取模型');
+    invalidateProbe();
     setupProfileHint(detection, $('setup-profile').value.trim());
   });
   $('setup-detect').addEventListener('click', () => void detect());

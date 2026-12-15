@@ -167,7 +167,7 @@ export async function installDshBotProfile({
   if (isReservedProfileName(name)) {
     throw new ProfileInstallError(
       'PROFILE_RESERVED',
-      `Profile "${name}" 由 DSH Desktop 保留，不能用于一键安装；请换一个专用名称（默认 ${DEFAULT_PROFILE_NAME}）。`,
+      `Profile "${name}" 由 DSH Desktop 保留，不能用于一键配置运行环境；请换一个专用名称（默认 ${DEFAULT_PROFILE_NAME}）。`,
     );
   }
 
@@ -211,7 +211,7 @@ export async function installDshBotProfile({
     if (!before.hasRuntime && !allowExisting) {
       throw new ProfileInstallError(
         'PROFILE_EXISTS',
-        `Profile "${name}" 已存在但未安装本应用 runtime。一键安装只会创建新 profile 或修复已安装 runtime 的 profile；请换一个新名称（例如 ${name}-bot）。`,
+        `Profile "${name}" 已存在但未安装本应用 runtime。一键配置只会创建新 profile 或修复已安装 runtime 的 profile；请换一个新名称（例如 ${name}-bot）。`,
         { profileInfo: before },
       );
     }

@@ -47,9 +47,9 @@ docs/test-rounds/ 每轮测试记录（审计用）
   过期与重复整理、变更日志与撤销；由 DSH Desktop Bot 在后台自动维护，不占用设置页
 - ✅ Episode 轮转：任务边界后懒切换到新 DSH session，带上状态、episode 摘要与记忆交接；
   轮换次数 / 空闲时间 / 显式 `newEpisode` 都可触发
-- ✅ 首次启动初始化：引导页检测/手动指定 DSH 安装目录与 profile，校验并读取模型，
-  配置默认工作区、权限、自发反馈和主题；完成前不启动 runtime
-- ✅ 一键安装 Profile：引导页调用本机 DSH CLI 新建专用 profile（默认 `clawdev`）并安装 runtime；
+- ✅ 首次启动初始化：引导页以“运行环境 / 工作区 / 偏好设置”三步完成配置，安装位置、配置名称等技术项收在“手动设置”；
+  完成前不启动 runtime；系统数据目录与自发反馈在设置中调整
+- ✅ 一键配置运行环境：引导页调用本机 DSH CLI 新建专用 profile（默认 `clawdev`）并安装 runtime；
   不修改其他已有 profile 或 DSH Desktop 保留的 `desktop`
 - ✅ 路径配置化：系统数据放在平台应用数据目录，默认工作区是 `~/.dsh-desktop-bot-worker`；
   DSH 目录、profile、工作区和主题从初始化写入的 `settings.json` 读取
@@ -116,11 +116,11 @@ npm run package:win
 脚本会先构建 UI，再打包 Windows x64 便携版，并在 `release/` 写出：
 
 - `DSH Desktop Bot-win32-x64/`：可直接运行的目录（`DSH Desktop Bot.exe` 在顶层）；
-- `DSH-Desktop-Bot-0.1.1-win32-x64.zip`：发布资产；
-- `DSH-Desktop-Bot-0.1.1-win32-x64.zip.sha256`：SHA-256 校验文件。
+- `DSH-Desktop-Bot-0.1.2-win32-x64.zip`：发布资产；
+- `DSH-Desktop-Bot-0.1.2-win32-x64.zip.sha256`：SHA-256 校验文件。
 
 发布包关闭了 asar（DSH profile 需要从普通文件路径加载包内 `runtime/`）。首次使用时可在引导页
-点击“一键安装 Profile”，或手动运行包内 `resources/app/scripts/install-profile.mjs` 把 runtime
+点击“一键配置运行环境”，或手动运行包内 `resources/app/scripts/install-profile.mjs` 把 runtime
 安装到 DSH profile；具体步骤、解压目录移动后的注意事项和已知限制见
 [docs/RELEASE.md](docs/RELEASE.md)（压缩包顶层也会附带一份 `README-RELEASE.md`）。
 
@@ -129,13 +129,12 @@ npm run package:win
 Electron 壳首次启动（或「设置 → 关于 → 重新运行初始化」）会先显示引导页，完成前不启动 agent，
 `/api/models` 等接口返回 409。引导页可以：
 
-- 自动检测 DeepSeek Harness 安装目录，也可以手动填写或直接粘贴 `DeepSeek Harness.exe` 路径；
-- 校验并选择已安装 DSH Desktop Bot runtime 的 DSH profile；
-- 没有可用 profile 时，可点击“一键安装 Profile”，自动新建专用 profile（默认 `clawdev`）并安装 runtime；
+- 自动检测 DeepSeek Harness；安装位置、配置名称等技术项收在“手动设置”里，可手动填写或粘贴 `DeepSeek Harness.exe` 路径；
+- 运行环境未就绪时，点击“一键配置运行环境”，自动新建专用 profile（默认 `clawdev`）并安装 runtime；
   只创建新 profile 或修复本应用已装 runtime 的 profile，不会修改其他已有 profile 或 DSH Desktop 保留的 `desktop`；
   新建请使用专用名称（不要用 `web`/`headless` 等 DSH 内置模板名），并会校验 runtime 指向当前应用；
-- 配置默认工作区：默认 `~/.dsh-desktop-bot-worker`，不能放进源码仓库；
-- 检测并选择默认模型，设置权限模式、自发反馈和初始主题（深色/浅色）。
+- 选择工作区文件夹：默认 `~/.dsh-desktop-bot-worker`，不能放进源码仓库；
+- 检测并选择默认模型，设置操作权限和外观（深色/浅色）；系统数据目录与自发反馈在设置中调整。
 
 完成后配置写入系统应用数据目录的 `settings.json`，再按选定的 DSH 目录和 profile 启动 runtime。
 
@@ -161,7 +160,7 @@ DSH 安装目录、profile、工作区和主题不再写死在启动代码里。
 ```powershell
 $node = "$env:LOCALAPPDATA\Programs\DeepSeek Harness\resources\runtime\primary-runtime\dependencies\node\bin\node.exe"
 
-# 1. 可选：手工安装 runtime 到指定/已有 profile（默认 clawdev，幂等；引导页也可一键安装）
+# 1. 可选：手工安装 runtime 到指定/已有 profile（默认 clawdev，幂等；引导页也可一键配置运行环境）
 & $node scripts/install-profile.mjs
 
 # 2. 打包 UI 并运行确定性测试（npm test 会先自动打包）

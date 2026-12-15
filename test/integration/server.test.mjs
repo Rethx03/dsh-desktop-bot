@@ -213,10 +213,15 @@ test('工作台静态页面可加载', async (t) => {
   assert.match(html, /id="setup-dsh-root"/);
   assert.match(html, /id="setup-profile"/);
   assert.match(html, /id="setup-install-profile"/);
-  assert.match(html, /一键安装 Profile/);
+  assert.match(html, /一键配置运行环境/);
+  assert.match(html, /id="setup-advanced"/);
+  assert.match(html, /id="setup-env-state"/);
+  assert.doesNotMatch(html, /id="setup-data-dir"/);
+  assert.doesNotMatch(html, /id="setup-self-feedback"/);
   assert.match(html, /id="setup-workspace"/);
   assert.match(html, /id="setup-theme-seg"/);
-  assert.match(html, /\.dsh-desktop-bot-worker/);
+  assert.doesNotMatch(html, /\.dsh-desktop-bot-worker/);
+  assert.doesNotMatch(html, /系统数据目录/);
   const bundle = await fetch(`${base}/bundle.js`);
   assert.equal(bundle.status, 200);
   const js = await bundle.text();
