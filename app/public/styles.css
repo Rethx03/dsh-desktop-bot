@@ -8,8 +8,9 @@
   --raised: #2c2c31;
   --line: rgba(255, 255, 255, 0.065);
   --line-strong: rgba(255, 255, 255, 0.13);
-  /* 左栏与主区之间的分界线：比 --line 再淡一半，不留意就看不到 */
-  --hairline: rgba(255, 255, 255, 0.03);
+  /* 左栏与主区之间的分界线：比 --line 略实一点；旁边的暗角给分栏一点纵深 */
+  --divider: rgba(255, 255, 255, 0.085);
+  --divider-shade: rgba(0, 0, 0, 0.2);
   --text: #f4f5f6;
   --value: #cfd1d6;
   --muted: #9698a0;
@@ -44,7 +45,8 @@
   --raised: #ffffff;
   --line: rgba(0, 0, 0, 0.075);
   --line-strong: rgba(0, 0, 0, 0.14);
-  --hairline: rgba(0, 0, 0, 0.035);
+  --divider: rgba(0, 0, 0, 0.1);
+  --divider-shade: rgba(0, 0, 0, 0.035);
   --text: #17181b;
   --value: #3d3f46;
   --muted: #6a6d75;
@@ -138,7 +140,8 @@ body {
   min-height: 0;
 }
 
-/* 左栏与主区的分界线：贴着左栏右缘，1px、不占布局宽度 */
+/* 左栏与主区的分界线：贴着左栏右缘，1px、不占布局宽度。
+   中段实、两头淡出：分栏看得出，又不会把窗口从顶栏到底边硬切成两半。 */
 .rail::after {
   content: '';
   position: absolute;
@@ -146,7 +149,25 @@ body {
   right: 0;
   bottom: 0;
   width: 1px;
-  background: var(--hairline);
+  background: linear-gradient(
+    to bottom,
+    transparent 0,
+    var(--divider) 44px,
+    var(--divider) calc(100% - 64px),
+    transparent 100%
+  );
+  pointer-events: none;
+}
+
+/* 线左侧一层很淡的暗角：靠纵深而不是靠加粗线条来分栏（画在左栏内容之下，不压头像） */
+.rail::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 28px;
+  background: linear-gradient(to left, var(--divider-shade), transparent);
   pointer-events: none;
 }
 
