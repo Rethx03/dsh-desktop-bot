@@ -59,6 +59,13 @@ test('buildExecute 只带显式提供的可选字段', () => {
   assert.deepEqual(withModel.model, { provider: 'a', id: 'b' });
 });
 
+test('buildExecute 携带 expect_existing 布尔值', () => {
+  const base = { requestId: 'r', sessionId: 's', cwd: 'C:\\w', prompt: 'p' };
+  assert.equal('expect_existing' in buildExecute(base), false, '未提供时保持旧宿主行为');
+  assert.equal(buildExecute({ ...base, expectExisting: false }).expect_existing, false);
+  assert.equal(buildExecute({ ...base, expectExisting: true }).expect_existing, true);
+});
+
 test('buildApprovalReply 拒绝非法决策', () => {
   assert.equal(buildApprovalReply('a', 'allow').decision, 'allow');
   assert.throws(() => buildApprovalReply('a', 'maybe'));
@@ -120,11 +127,12 @@ test('question 帧与 question_reply 命令', () => {
     type: 'question',
     request_id: 'r',
     ask_id: 'ask-1',
-    questions: [{ id: 'q1', question: '选哪个？', options: [{ label: 'A' }, { label: 'B' }] }],
+    questions: [{ id: 'q1', question: '选哪个？', options: [{ label: 'A', description: '更稳' }, { label: 'B' }] }],
   });
   assert.equal(event.kind, 'question.asked');
   assert.equal(event.askId, 'ask-1');
   assert.deepEqual(event.questions[0].options, ['A', 'B']);
+  assert.deepEqual(event.questions[0].optionDetails, [{ label: 'A', description: '更稳' }, { label: 'B' }]);
 
   assert.deepEqual(buildQuestionReply('ask-1', [{ id: 'q1', selected: ['A'] }]), {
     v: 1,

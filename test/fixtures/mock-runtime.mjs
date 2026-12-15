@@ -33,6 +33,18 @@ async function runTurn(command) {
 
   try {
     const resumed = String(sessionId).includes('resume');
+    // fail_before_session_once：第一轮在发 session 帧前直接返回失败，
+    // 用来验证「没建立过 DSH 会话的失败轮次」下一轮仍允许新建。
+    if (mode === 'fail_before_session_once') {
+      const marker = process.env.MOCK_FAIL_BEFORE_SESSION_MARKER;
+      if (marker && !existsSync(marker)) {
+        writeFileSync(marker, 'failed\n');
+        sendResult(requestId, sessionId, 'failed', {
+          error: { code: 'MOCK_CREATE_FAILED', message: 'simulated agent creation failure' },
+        });
+        return;
+      }
+    }
     write({ v: 1, type: 'session', request_id: requestId, session_id: sessionId, resumed });
 
     // crash_once：每个 marker 文件只崩一次；用于验证「崩溃 → 重启 → resume」。
@@ -169,6 +181,49 @@ async function runTurn(command) {
       const picked = answers?.[0]?.selected?.[0] ?? '未选择';
       write({ v: 1, type: 'text', request_id: requestId, content: `你选了 ${picked}。` });
       sendResult(requestId, sessionId, 'completed', { output: `你选了 ${picked}。`, stop_reason: 'completed' });
+      return;
+    }
+
+    if (mode === 'choice_multi') {
+      const askId = `ask-${requestId}`;
+      write({
+        v: 1,
+        type: 'question',
+        request_id: requestId,
+        ask_id: askId,
+        questions: [
+          {
+            id: 'q1',
+            question: '选哪个方案？',
+            detail: '会影响后续步骤',
+            header: '方案',
+            options: [
+              { label: '方案 A', description: '更稳' },
+              { label: '方案 B', description: '更快' },
+            ],
+          },
+          {
+            id: 'q2',
+            question: '还要哪些产出？',
+            multi_select: true,
+            options: [{ label: '日志' }, { label: '截图' }, { label: '指标' }],
+          },
+        ],
+      });
+      const answers = await new Promise((resolve) => {
+        questionResolver = resolve;
+      });
+      const pick = (id) => answers?.find((answer) => answer.id === id);
+      const first = pick('q1');
+      const second = pick('q2');
+      const parts = [];
+      if (first?.custom) parts.push(`方案=${first.custom}`);
+      else if (first?.selected?.length) parts.push(`方案=${first.selected.join('、')}`);
+      if (second?.selected?.length) parts.push(`产出=${second.selected.join('、')}`);
+      if (second?.custom) parts.push(`补充=${second.custom}`);
+      const summary = parts.length > 0 ? `你选了 ${parts.join('；')}。` : '你跳过了提问。';
+      write({ v: 1, type: 'text', request_id: requestId, content: summary });
+      sendResult(requestId, sessionId, 'completed', { output: summary, stop_reason: 'completed' });
       return;
     }
 

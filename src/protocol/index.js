@@ -74,6 +74,7 @@ export function buildExecute({
   afterTurn,
   attachments,
   context,
+  expectExisting,
 }) {
   return {
     v: PROTOCOL_VERSION,
@@ -88,6 +89,7 @@ export function buildExecute({
     ...(afterTurn?.prompt ? { after_turn: { prompt: afterTurn.prompt } } : {}),
     ...(attachments?.length ? { attachments } : {}),
     ...(context ? { context } : {}),
+    ...(typeof expectExisting === 'boolean' ? { expect_existing: expectExisting } : {}),
   };
 }
 
@@ -242,6 +244,9 @@ export function translate(frame) {
           detail: question.detail ?? '',
           header: question.header ?? '',
           options: (question.options ?? []).map((option) => (typeof option === 'string' ? option : option.label)),
+          optionDetails: (question.options ?? []).map((option) => (typeof option === 'string'
+            ? { label: option }
+            : { label: option.label, ...(option.description ? { description: option.description } : {}) })),
           multiSelect: question.multi_select === true || question.multiSelect === true,
         })),
       };

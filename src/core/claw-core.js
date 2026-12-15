@@ -156,7 +156,9 @@ export class ClawCore {
     this.#pendingQuestions.clear();
     const pending = this.#queue.splice(0);
     for (const job of pending) {
-      job.reject(coreError(CORE_ERRORS.CLOSED, 'core closed before the turn started'));
+      // result 是调用方可选订阅的结果；排队轮次在关闭时按「已取消」收敛，
+      // 不能用 reject 留下无人处理的 Promise rejection。
+      job.resolve(failedOutcome('cancelled', null, coreError(CORE_ERRORS.CLOSED, 'core closed before the turn started')));
     }
     this.#active = null;
     if (this.#client) await this.#client.close().catch(() => {});
@@ -305,10 +307,8 @@ export class ClawCore {
 
     const turnId = `turn-${randomUUID()}`;
     let resolve;
-    let reject;
-    const result = new Promise((res, rej) => {
+    const result = new Promise((res) => {
       resolve = res;
-      reject = rej;
     });
     this.#queue.push({
       turnId,
@@ -320,7 +320,6 @@ export class ClawCore {
       attachments: hasAttachments ? attachments : null,
       newEpisode: newEpisode === true,
       resolve,
-      reject,
     });
     this.#pump();
     return { turnId, result };
@@ -332,6 +331,22 @@ export class ClawCore {
     if (queuedIndex >= 0) {
       const [job] = this.#queue.splice(queuedIndex, 1);
       job.resolve(failedOutcome('cancelled', null, null));
+      // 排队中的轮次还没有 turn.started；UI 的「停止」仍在等这一轮收尾，
+      // 补一条权威 turn.ended，避免发送键一直停在「正在停止」。
+      const ended = {
+        kind: 'turn.ended',
+        turnId: job.turnId,
+        conversationId,
+        status: 'cancelled',
+        ok: false,
+        text: '',
+        stopReason: null,
+        error: null,
+        resumeRejected: false,
+        afterTurn: null,
+      };
+      void this.#persist(conversationId, ended);
+      this.#emit(ended);
       return true;
     }
     if (this.#active?.conversationId === conversationId && !this.#active.ended) {
@@ -499,11 +514,16 @@ export class ClawCore {
     } else {
       answers = await this.#waitForQuestionAnswer(frame.ask_id);
     }
+    // 整批都是跳过（每题 selected: [] 且没有 custom）时，允许继续但审计上
+    // 不能记成“已回答”；显式跳过与真正作答要能分开。
+    const answered = Array.isArray(answers) && answers.some((answer) =>
+      (Array.isArray(answer?.selected) && answer.selected.length > 0) ||
+      (typeof answer?.custom === 'string' && answer.custom.trim() !== ''));
     const decided = {
       kind: 'question.decided',
       conversationId: active?.conversationId,
       askId: frame.ask_id,
-      answered: Array.isArray(answers) && answers.length > 0,
+      answered,
       answers: Array.isArray(answers) ? answers : null,
     };
     if (active?.conversationId) await this.#persist(active.conversationId, decided);
@@ -563,6 +583,7 @@ export class ClawCore {
       let handoff = null;
       let rotatedFrom = null;
       let episodeMemory = null;
+      let freshSession = false;
 
       if (sessionId) {
         const ensured = await this.#store.ensureEpisode(conversationId, { sessionId });
@@ -607,6 +628,7 @@ export class ClawCore {
           conversation = rotated.conversation;
           episode = rotated.episode;
           sessionId = nextSessionId;
+          freshSession = true;
           rotatedFrom = previous;
           handoff = snapshot;
           if (summary) {
@@ -633,6 +655,7 @@ export class ClawCore {
         });
         conversation = startedEpisode.conversation;
         episode = startedEpisode.episode;
+        freshSession = true;
       }
 
       job.episodeId = episode?.id ?? null;
@@ -690,6 +713,10 @@ export class ClawCore {
         afterTurn: this.#selfFeedback.enabled ? { prompt: this.#selfFeedback.prompt } : null,
         attachments: job.attachments,
         context: contextPack.context,
+        // 只有同一 episode 真正建立过 DSH 会话（见过 session 帧）才要求它
+        // 必须存在；首轮失败没建立时下一轮仍允许新建，避免把可恢复的
+        // 失败永久判成 session lost。
+        expectExisting: !freshSession && episode?.sessionEstablished === true,
         turnTimeoutMs: this.#turnTimeoutMs,
       };
       let handle = this.#client.execute(execArgs);
@@ -707,6 +734,9 @@ export class ClawCore {
         outcome = await handle.result;
       }
       job.requestId = null;
+
+      const sessionEstablished = Array.isArray(outcome.events) &&
+        outcome.events.some((event) => event.kind === 'session.bound');
 
       // 轮次总结：只在真正干了活（用过工具 / 产出文件）时发。
       // 纯聊天不需要一张统计卡——这是之前每轮都多一张卡的原因。
@@ -748,6 +778,7 @@ export class ClawCore {
           episodeId: episode?.id,
           endedAt: new Date().toISOString(),
           boundaryReady: false,
+          sessionEstablished,
         }).catch(() => {});
         await this.#store.markEpisodeLost(conversationId).catch(() => {});
         await this.#store.patchConversation(conversationId, { state: 'broken', sessionLost: true, turnCount: conversation.turnCount + 1 });
@@ -789,6 +820,7 @@ export class ClawCore {
           endedAt,
           boundaryReady,
           boundaryReason: boundaryReady ? 'turn-complete' : null,
+          sessionEstablished,
         }).catch(() => {});
         await this.#store.patchConversation(conversationId, {
           state: outcome.status === 'cancelled' ? 'idle' : outcome.ok ? 'idle' : 'failed',
