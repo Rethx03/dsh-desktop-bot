@@ -23,6 +23,7 @@ app/              工作台：本地服务（API + SSE）+ claw-messages / blobm
 electron/         桌面壳：无边框窗口 + 窗口控制 + 本地服务装配
 scripts/          安装 profile、真实链路 e2e、核心级 e2e
 test/             单元测试（协议/存储）+ 集成测试（client、core × mock runtime）
+docs/RELEASE.md   Windows 便携版安装与首次使用说明
 docs/PROTOCOL.md  线协议规格
 docs/CONTEXT.md   上下文、记忆分层与 episode 轮转
 docs/test-rounds/ 每轮测试记录（审计用）
@@ -101,6 +102,25 @@ await core.close();
 
 事件词表见 `docs/PROTOCOL.md` 的翻译表；核心额外产出 `turn.started`、`turn.ended`、
 `session.lost`、`approval.decided`。
+
+## 发布包（Windows 便携版）
+
+先安装完整开发依赖（含 `electron` 与 `@electron/packager`），再在仓库根目录执行：
+
+```powershell
+npm run package:win
+```
+
+脚本会先构建 UI，再打包 Windows x64 便携版，并在 `release/` 写出：
+
+- `DSH Desktop Bot-win32-x64/`：可直接运行的目录（`DSH Desktop Bot.exe` 在顶层）；
+- `DSH-Desktop-Bot-0.1.0-win32-x64.zip`：发布资产；
+- `DSH-Desktop-Bot-0.1.0-win32-x64.zip.sha256`：SHA-256 校验文件。
+
+发布包关闭了 asar（DSH profile 需要从普通文件路径加载包内 `runtime/`）。首次使用前要先用
+包内 `resources/app/scripts/install-profile.mjs` 把 runtime 安装到 DSH profile；具体步骤、
+解压目录移动后的注意事项和已知限制见 [docs/RELEASE.md](docs/RELEASE.md)
+（压缩包顶层也会附带一份 `README-RELEASE.md`）。
 
 ## 首次启动初始化
 

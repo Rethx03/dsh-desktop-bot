@@ -8,6 +8,7 @@ node_modules/
 .app-data/
 app/public/bundle.js
 app/public/bundle.css
+release/
 *.log
 
 # 本地凭据、密钥与环境文件

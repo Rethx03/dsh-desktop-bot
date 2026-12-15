@@ -4,6 +4,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "main": "electron/main.cjs",
   "description": "DSH Desktop Bot: a desktop client driving DeepSeek Harness over a JSONL stdio protocol.",
   "engines": {
     "node": ">=22"
@@ -21,14 +22,14 @@
     "ui:build": "node app/build.mjs",
     "ui:start": "node app/server.mjs",
     "ui:electron": "node electron/launch.mjs",
-    "ui:seed": "node scripts/seed-ui-demo.mjs --mock"
-  },
-  "dependencies": {
-    "blobmark": "file:./vendor/blobmark-0.4.0.tgz",
-    "claw-messages": "file:./vendor/claw-messages-0.1.0.tgz",
-    "esbuild": "^0.28.2"
+    "ui:seed": "node scripts/seed-ui-demo.mjs --mock",
+    "package:win": "node scripts/package-win.mjs"
   },
   "devDependencies": {
-    "electron": "^45.7.0"
+    "@electron/packager": "^20.3.1",
+    "blobmark": "file:vendor/blobmark-0.4.0.tgz",
+    "claw-messages": "file:vendor/claw-messages-0.1.0.tgz",
+    "electron": "^45.7.0",
+    "esbuild": "^0.28.2"
   }
 }
