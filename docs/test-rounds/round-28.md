@@ -35,13 +35,15 @@
   - 点击「重启安装」：日志记录 `quitAndInstall` → `--updated,/S,--force-run`；原应用退出、NSIS 静默安装、新进程带 `--updated` 重新启动并显示工作台。测试用更新包是 0.1.5 安装包改名 0.1.6，因此重启后版本号仍为 0.1.5；验证的是下载、校验、安装、重启链路。
   - 卸载：`Uninstall DSH Desktop Bot.exe /currentuser /S` 移除安装目录、快捷方式和卸载项；测试产生的 updater 缓存已清理。
 - 发现并修复的问题：从后台脚本启动安装版时 stdout 管道关闭，electron-updater 日志触发 `EPIPE` 并弹出「A JavaScript error occurred in the main process」。修复后同样方式启动不再报错，自动检查正常完成。
+- 远程发布：main 推送 `6309ea9` 并推送 `v0.1.5` tag 后，GitHub Actions `Release Windows installer`（run `49777621908`）全部步骤成功；Release `v0.1.5` 已发布，包含 Setup、`.blockmap`、Setup `.sha256`、`latest.yml`、便携 zip 与 zip `.sha256`。
+- 公共更新源：使用公开 `app-update.yml` 的打包版（未设置 `GH_TOKEN`，也未设置 `CLAW_UPDATE_URL`）启动时成功读取 GitHub Release 的 `latest.yml`，日志确认最新版本为 `0.1.5`，关于页显示「已是最新版本」。
 
 ## 已知边界
 
 - 仓库已改为 public：安装版自动更新直接读取 GitHub Releases，无需额外配置；仅 private fork 或内部镜像需要客户端提供只读 `GH_TOKEN` / `GITHUB_TOKEN`，或通过 `CLAW_UPDATE_URL` 指向可访问的 generic 更新源。
 - 默认不签名：SmartScreen 可能提示；`app-update.yml` 没有 publisherName 时 electron-updater 跳过更新签名校验。配置 `CSC_LINK` / `CSC_KEY_PASSWORD` 后可做 Authenticode 签名。
-- 上述真实安装/更新验证在本地完成；`.github/workflows/release.yml` 尚未在 GitHub Actions 上实际运行，且未经过 tag 发布验证。
-- 更新端到端测试复用同一 0.1.5 安装包作为 0.1.6 payload，未验证真实跨版本应用代码差异；跨版本升级依赖真实 v0.1.6 发布后再验证。
+- GitHub Actions 发布与公共更新源检查已跑通（run `49777621908`）；本地安装/更新验证在 `.tmp` 中进行。
+- 更新端到端测试复用同一 0.1.5 安装包作为 0.1.6 payload，未验证真实跨版本应用代码差异；跨版本升级仍需后续 v0.1.6 发布后验证。
 - 自动更新只适用于安装版；便携版仍需手动下载新 zip。卸载保留 `%APPDATA%\DSH Desktop Bot\data` 与 DSH profile，但 profile runtime 指向被移除的应用目录，需重新安装或重新初始化。
 - 当前 DSH 沙箱的 `release/` 目录是 Low integrity：直接运行从 `release/` 复制的 Setup 会触发 NSIS 临时文件错误；本地验证请运行 `.tmp/win-setup/` 中的产物，正式发布包由 CI 在普通环境构建。
 - 全量测试首轮出现一次既有 `core.test.mjs`「close 时排队中的轮次」`waitFor` 超时（3 秒级时序抖动），该项单独运行与后续全量复跑均通过；本轮未修改该用例。
