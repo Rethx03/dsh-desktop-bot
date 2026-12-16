@@ -758,6 +758,7 @@ body {
   cursor: pointer;
   transition: border-color 140ms ease, box-shadow 140ms ease, color 140ms ease;
 }
+.select.select--model { width: 236px; }
 .select:hover:not(:disabled) { border-color: var(--line-strong); }
 .select:focus-visible,
 .select[aria-expanded='true'] { border-color: var(--accent); outline: none; box-shadow: 0 0 0 3px var(--accent-soft); }
@@ -807,6 +808,52 @@ body {
 .menu-item[aria-selected='true'] { color: var(--accent-bright); }
 .menu-check { flex: none; color: var(--accent); opacity: 0; transition: opacity 120ms ease; }
 .menu-item[aria-selected='true'] .menu-check { opacity: 1; }
+.menu-chev { flex: none; color: var(--faint); }
+.menu-tag {
+  flex: none;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: var(--fill-strong);
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+.menu-item[aria-selected='true'] .menu-tag { background: var(--accent-soft); color: var(--accent-bright); }
+.menu-pane-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 2px 5px;
+  margin-bottom: 3px;
+  border-bottom: 1px solid var(--line);
+}
+.menu-back {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  height: 26px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  transition: background-color 100ms ease, color 100ms ease;
+}
+.menu-back:hover { background: var(--fill-strong); color: var(--text); }
+.menu-pane-model {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 500;
+}
 
 code {
   background: var(--accent-soft);
@@ -964,8 +1011,8 @@ code {
 
 /* ---------------- 形象选择 ---------------- */
 
-/* 左边是当前形象，右边是能换的形状和颜色 */
-.avatar-picker { display: flex; gap: 28px; padding: 20px; }
+/* 左边是当前形象，右边是能换的形状和颜色；窗口窄到放不下时选项换到下面一行 */
+.avatar-picker { display: flex; flex-wrap: wrap; gap: 28px; padding: 20px; }
 
 .avatar-current { flex: none; display: flex; flex-direction: column; align-items: center; gap: 10px; width: 200px; }
 
@@ -982,6 +1029,8 @@ code {
 .avatar-options { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 18px; }
 
 .avatar-group { display: flex; flex-direction: column; gap: 8px; }
+.avatar-group--inline { flex-direction: row; align-items: center; gap: 14px; flex-wrap: wrap; }
+.avatar-group--inline > .row-label { flex: none; min-width: 60px; }
 
 /* 形状：缩略图铺满一行，放不下就换行 */
 .shape-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(52px, 1fr)); gap: 6px; }
@@ -1016,6 +1065,41 @@ code {
 }
 .color-option:hover { transform: scale(1.08); }
 .color-option.is-active { box-shadow: 0 0 0 2px var(--card), 0 0 0 4px var(--accent); }
+
+/* 眼睛颜色：色板后面跟一个取色器，外观和色板一致，中间显示当前自定义色 */
+.color-custom {
+  position: relative;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: conic-gradient(from 0deg, #ff6b6b, #ffd166, #7be0b5, #7fd4ff, #c3a6ff, #ff9eb5, #ff6b6b);
+  cursor: pointer;
+  transition: box-shadow 140ms ease, transform 140ms ease;
+}
+.color-custom:hover { transform: scale(1.08); }
+.color-custom.is-active { box-shadow: 0 0 0 2px var(--card), 0 0 0 4px var(--accent); }
+.color-custom::after {
+  content: '';
+  position: absolute;
+  inset: 7px;
+  border-radius: 50%;
+  background: var(--swatch, #ffffff);
+  box-shadow: 0 0 0 1.5px var(--card);
+  pointer-events: none;
+}
+.color-custom input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+/* 镂空时眼睛颜色不生效：整组压暗且不可点 */
+.avatar-group.is-disabled { opacity: 0.42; pointer-events: none; }
 
 /* ---------------- claw-messages 宿主侧微调 ---------------- */
 

@@ -228,6 +228,7 @@ test('首次启动引导：探测 DSH、校验 profile、完成初始化并进�
   assert.equal(completed.state.setup.required, false);
   assert.equal(completed.state.settings.theme, 'light');
   assert.equal(completed.state.settings.permission, 'never');
+  assert.equal(completed.state.settings.selfFeedback.enabled, true, '初始化请求也不能关闭自发反馈');
   assert.equal(completed.state.settings.workspace, path.resolve(workspace));
   assert.equal(completed.state.settings.dsh.installRoot, path.resolve(root));
   assert.equal(completed.state.settings.dsh.profile, 'clawdev');

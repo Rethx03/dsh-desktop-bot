@@ -56,6 +56,24 @@ test('一轮对话：状态机、session 归属、事件落盘', async (t) => {
   if (persisted) assert.ok(persisted.length > 0);
 });
 
+test('维护窗口：暂停接收新轮次，结束后恢复', async (t) => {
+  const { core } = await makeCore(t);
+  const conversation = await core.createConversation({ title: 'maintenance', cwd: process.cwd() });
+
+  core.beginMaintenance();
+  try {
+    assert.throws(
+      () => core.send(conversation.id, '被暂停'),
+      (error) => error.code === CORE_ERRORS.MAINTENANCE,
+    );
+  } finally {
+    core.endMaintenance();
+  }
+
+  const outcome = await core.send(conversation.id, '你好').result;
+  assert.equal(outcome.ok, true);
+});
+
 test('同一会话第二轮：session_id 不变，turnCount 累加', async (t) => {
   const { core } = await makeCore(t);
   const conversation = await core.createConversation({ cwd: process.cwd() });

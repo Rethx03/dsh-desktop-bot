@@ -31,5 +31,8 @@
     "claw-messages": "file:vendor/claw-messages-0.1.0.tgz",
     "electron": "^45.7.0",
     "esbuild": "^0.28.2"
+  },
+  "dependencies": {
+    "yaml": "^2.9.1"
   }
 }

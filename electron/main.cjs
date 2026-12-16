@@ -7,6 +7,8 @@
  *   - 启动时如果服务端要求初始化，只创建一个独立的 setup 窗口；完成后关闭它并打开主窗口。
  *   - 已经完成初始化时直接创建主窗口。
  *   - 主窗口「设置 → 重新运行初始化」会先重置服务端初始化状态，再打开 setup 窗口并关闭主窗口。
+ *   - 主窗口最小化或点击关闭后进入桌宠模式：主窗口最小化到任务栏，桌宠置顶显示；任务栏、托盘或桌宠右键菜单可打开工作台。
+ *   - 全局快捷键 Ctrl+Shift+Space 打开独立输入窗；关闭桌宠后应用通过托盘继续驻留。
  *   - 浏览器直接访问服务时，页面内的 setup-screen 仍作为兜底。
  *
  * 环境变量：
@@ -20,9 +22,9 @@
  * 用 CJS 写主进程：Electron 的 ESM main 对 'electron' 的解析不稳定（会被
  * node_modules/electron 的启动器包截胡），require('electron') 才是内置模块。
  */
-const { app, BrowserWindow, ipcMain, dialog, shell, nativeImage } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, nativeImage, globalShortcut, Menu, Tray, screen } = require('electron');
 const path = require('node:path');
-const { writeFile } = require('node:fs/promises');
+const { readFile, writeFile } = require('node:fs/promises');
 const { pathToFileURL } = require('node:url');
 
 const here = __dirname;
@@ -30,16 +32,44 @@ const repoRoot = path.resolve(here, '..');
 const APP_NAME = 'DSH Desktop Bot';
 const APP_ID = 'com.dshdesktopbot.app';
 const CAPTURE_WAIT_MS = 25_000;
+const PET_WIDTH = 360;
+/**
+ * 桌宠窗口高度固定：形象的位置永远不变，回复、卡片都在窗口里贴着形象向上生长。
+ * 窗口高度必须装得下最长的回复（展开后的短答 + 提示条），所以留得比较宽裕。
+ */
+const PET_WINDOW_HEIGHT = 600;
+/** 形象单元在窗口底部占的高度（本体 184 + 底部留白 14），拖动时保证它始终可见。 */
+const PET_UNIT_HEIGHT = 198;
+const PET_INPUT_WIDTH = 720;
+const PET_INPUT_HEIGHT = 180;
+const PET_INPUT_CLOSE_MS = 260;
+const PET_SHORTCUT = 'CommandOrControl+Shift+Space';
 app.setName(APP_NAME);
 const iconPath = path.join(repoRoot, 'build', 'icon.ico');
 const capturePath = process.env.CLAW_CAPTURE;
 const captureDelay = Number(process.env.CLAW_CAPTURE_DELAY ?? 2500);
 
 let server = null;
+let localOrigin = null;
+let appDataDir = null;
 let mainWindow = null;
 let setupWindow = null;
 let captureTarget = null;
 let pendingMainWindow = false;
+let isQuitting = false;
+let petWindow = null;
+let petInputWindow = null;
+let tray = null;
+let petCreating = null;
+let petInputCreating = null;
+let petAnchor = null;
+let petDrag = null;
+let petInputShownAt = 0;
+let petInputClosing = false;
+let petInputCloseTimer = null;
+let petHideEpoch = 0;
+let petInputHideEpoch = 0;
+let gazeTimer = null;
 
 function isAllowedExternalUrl(url) {
   return typeof url === 'string' && /^(https?:|mailto:)/i.test(url);
@@ -134,12 +164,28 @@ async function openSetupWindow(localOrigin) {
 
 async function openMainWindow(localOrigin) {
   if (mainWindow && !mainWindow.isDestroyed()) {
+    if (mainWindow.isMinimized()) mainWindow.restore();
     if (!mainWindow.isVisible()) mainWindow.show();
     mainWindow.focus();
     return mainWindow;
   }
   const { win, shown } = createManagedWindow('main', localOrigin);
   mainWindow = win;
+  syncPetFeatureAvailability();
+  win.on('minimize', () => {
+    if (petAllowed()) void showPet();
+  });
+  win.on('restore', () => hidePet());
+  win.on('show', () => {
+    if (!win.isMinimized()) hidePet();
+  });
+  // 关闭工作区窗口 = 最小化到任务栏并进入桌宠模式；任务栏、托盘和桌宠右键菜单都能召回工作台。
+  win.on('close', (event) => {
+    if (isQuitting || !petAllowed()) return;
+    event.preventDefault();
+    if (!win.isMinimized()) win.minimize();
+    void showPet();
+  });
   win.on('closed', () => {
     if (mainWindow === win) mainWindow = null;
   });
@@ -148,6 +194,509 @@ async function openMainWindow(localOrigin) {
   if (!visible) throw new Error('main window closed before it was shown');
   console.log('[dsh-desktop-bot] main window ready');
   return win;
+}
+
+/* ---------------- 桌宠与全局输入 ---------------- */
+
+function petAllowed() {
+  if (isQuitting || !server) return false;
+  try {
+    const state = server.settings();
+    return state?.setup?.required === false && state?.settings?.petMode?.enabled !== false;
+  } catch {
+    return false;
+  }
+}
+
+function petVisibleOnAnyDisplay(bounds) {
+  return screen.getAllDisplays().some(({ workArea }) => (
+    bounds.x + bounds.width > workArea.x + 60
+    && bounds.x < workArea.x + workArea.width - 60
+    && bounds.y + bounds.height > workArea.y + 60
+    && bounds.y < workArea.y + workArea.height - 60
+  ));
+}
+
+function defaultPetBounds() {
+  const { workArea } = screen.getPrimaryDisplay();
+  return {
+    x: Math.round(workArea.x + workArea.width - PET_WIDTH - 28),
+    y: Math.round(workArea.y + workArea.height - PET_WINDOW_HEIGHT - 24),
+    width: PET_WIDTH,
+    height: PET_WINDOW_HEIGHT,
+  };
+}
+
+async function loadPetAnchor() {
+  if (petAnchor) return petAnchor;
+  if (!appDataDir) return null;
+  try {
+    const raw = await readFile(path.join(appDataDir, 'pet-window.json'), 'utf8');
+    const data = JSON.parse(raw);
+    if (Number.isFinite(Number(data?.x)) && Number.isFinite(Number(data?.bottom))) {
+      petAnchor = { x: Math.round(Number(data.x)), bottom: Math.round(Number(data.bottom)) };
+    }
+  } catch {
+    // 还没有位置记录，或者旧文件损坏：使用默认位置即可。
+  }
+  return petAnchor;
+}
+
+async function savePetAnchor() {
+  if (!petWindow || petWindow.isDestroyed() || !appDataDir) return;
+  const bounds = petWindow.getBounds();
+  petAnchor = { x: bounds.x, bottom: bounds.y + bounds.height };
+  try {
+    await writeFile(path.join(appDataDir, 'pet-window.json'), JSON.stringify(petAnchor), 'utf8');
+  } catch (error) {
+    console.warn('[dsh-desktop-bot] failed to save pet position:', error?.message ?? error);
+  }
+}
+
+function initialPetBounds() {
+  if (petAnchor) {
+    const candidate = {
+      x: petAnchor.x,
+      y: petAnchor.bottom - PET_WINDOW_HEIGHT,
+      width: PET_WIDTH,
+      height: PET_WINDOW_HEIGHT,
+    };
+    if (petVisibleOnAnyDisplay(candidate)) return candidate;
+  }
+  return defaultPetBounds();
+}
+
+/** 拖动时保证形象始终留在某台显示器里：横向允许探出 80px，纵向按形象本体来算。 */
+function clampPetPosition(x, y, width, height) {
+  const display = screen.getDisplayNearestPoint({
+    x: Math.round(x + width / 2),
+    y: Math.round(y + height - PET_UNIT_HEIGHT / 2),
+  });
+  const { workArea } = display;
+  const minBottom = workArea.y + PET_UNIT_HEIGHT;
+  const maxBottom = workArea.y + workArea.height;
+  const bottom = Math.min(Math.max(y + height, minBottom), maxBottom);
+  return {
+    x: Math.round(Math.min(Math.max(x, workArea.x - width + 80), workArea.x + workArea.width - 80)),
+    y: Math.round(bottom - height),
+  };
+}
+
+function petWindowFromEvent(event) {
+  if (!petWindow || petWindow.isDestroyed()) return null;
+  return BrowserWindow.fromWebContents(event.sender) === petWindow ? petWindow : null;
+}
+
+function stopPetDrag() {
+  if (!petDrag) return;
+  clearInterval(petDrag.timer);
+  petDrag = null;
+}
+
+function cursorTrackingBounds() {
+  const displays = screen.getAllDisplays();
+  let left = Infinity;
+  let top = Infinity;
+  let right = -Infinity;
+  let bottom = -Infinity;
+  for (const display of displays) {
+    const bounds = display.bounds;
+    left = Math.min(left, bounds.x);
+    top = Math.min(top, bounds.y);
+    right = Math.max(right, bounds.x + bounds.width);
+    bottom = Math.max(bottom, bounds.y + bounds.height);
+  }
+  if (!Number.isFinite(left) || !Number.isFinite(top)) return null;
+  return { x: left, y: top, width: right - left, height: bottom - top };
+}
+
+function startPetCursorTracking() {
+  if (gazeTimer) return;
+  if (!petWindow || petWindow.isDestroyed() || !petWindow.isVisible()) return;
+  const bounds = cursorTrackingBounds();
+  if (!bounds) return;
+  let lastPoint = null;
+  const send = (force = false) => {
+    if (!petWindow || petWindow.isDestroyed() || !petWindow.isVisible()) return;
+    const point = screen.getCursorScreenPoint();
+    // 鼠标静止时不再重复推送 IPC；渲染端在布局变化时会用最后已知坐标重做命中判定。
+    if (!force && lastPoint && lastPoint.x === point.x && lastPoint.y === point.y) return;
+    lastPoint = { x: point.x, y: point.y };
+    petWindow.webContents.send('pet:cursor', { x: point.x, y: point.y, bounds });
+  };
+  send(true);
+  gazeTimer = setInterval(() => send(false), 33);
+}
+
+function stopPetCursorTracking() {
+  if (!gazeTimer) return;
+  clearInterval(gazeTimer);
+  gazeTimer = null;
+}
+
+async function ensurePetWindow() {
+  if (petWindow && !petWindow.isDestroyed()) return petWindow;
+  if (petCreating) return petCreating;
+  if (!localOrigin) throw new Error('local server is not ready');
+  petCreating = (async () => {
+    await loadPetAnchor();
+    const bounds = initialPetBounds();
+    const win = new BrowserWindow({
+      ...bounds,
+      title: APP_NAME,
+      icon: iconPath,
+      frame: false,
+      transparent: true,
+      backgroundColor: '#00000000',
+      hasShadow: false,
+      resizable: false,
+      minimizable: false,
+      maximizable: false,
+      fullscreenable: false,
+      skipTaskbar: true,
+      alwaysOnTop: true,
+      show: false,
+      webPreferences: {
+        preload: path.join(here, 'preload.cjs'),
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+        backgroundThrottling: false,
+      },
+    });
+    petWindow = win;
+    win.setAlwaysOnTop(true, 'floating');
+    win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+    secureWindowContents(win, localOrigin);
+    win.on('closed', () => {
+      if (petWindow === win) petWindow = null;
+      stopPetDrag();
+      stopPetCursorTracking();
+    });
+    try {
+      await win.loadURL(`${server.url}/pet.html`);
+    } catch (error) {
+      if (!win.isDestroyed()) win.destroy();
+      throw error;
+    }
+    return win;
+  })();
+  try {
+    return await petCreating;
+  } finally {
+    petCreating = null;
+  }
+}
+
+async function showPet() {
+  if (!petAllowed()) return null;
+  const epoch = petHideEpoch;
+  let win;
+  try {
+    win = await ensurePetWindow();
+  } catch (error) {
+    console.error('[dsh-desktop-bot] failed to open pet window:', error?.message ?? error);
+    return null;
+  }
+  if (epoch !== petHideEpoch || !petAllowed()) return null;
+  if (!win || win.isDestroyed()) return null;
+  if (!win.isVisible()) win.showInactive();
+  win.setAlwaysOnTop(true, 'floating');
+  win.webContents.send('pet:visibility', true);
+  startPetCursorTracking();
+  return win;
+}
+
+function hidePet() {
+  petHideEpoch += 1;
+  hidePetInput();
+  stopPetCursorTracking();
+  if (petWindow && !petWindow.isDestroyed()) {
+    stopPetDrag();
+    if (petWindow.isVisible()) petWindow.hide();
+    petWindow.webContents.send('pet:visibility', false);
+  }
+}
+
+function inputBoundsForDisplay() {
+  const display = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+  const { workArea } = display;
+  return {
+    x: Math.round(workArea.x + (workArea.width - PET_INPUT_WIDTH) / 2),
+    y: Math.round(workArea.y + Math.min(150, Math.max(64, workArea.height * 0.12))),
+    width: PET_INPUT_WIDTH,
+    height: PET_INPUT_HEIGHT,
+  };
+}
+
+async function ensurePetInputWindow() {
+  if (petInputWindow && !petInputWindow.isDestroyed()) return petInputWindow;
+  if (petInputCreating) return petInputCreating;
+  if (!localOrigin) throw new Error('local server is not ready');
+  petInputCreating = (async () => {
+    const win = new BrowserWindow({
+      ...inputBoundsForDisplay(),
+      title: APP_NAME,
+      icon: iconPath,
+      frame: false,
+      transparent: true,
+      backgroundColor: '#00000000',
+      hasShadow: false,
+      resizable: false,
+      movable: false,
+      minimizable: false,
+      maximizable: false,
+      fullscreenable: false,
+      skipTaskbar: true,
+      alwaysOnTop: true,
+      show: false,
+      webPreferences: {
+        preload: path.join(here, 'preload.cjs'),
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+        backgroundThrottling: false,
+      },
+    });
+    petInputWindow = win;
+    win.setAlwaysOnTop(true, 'floating');
+    win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+    secureWindowContents(win, localOrigin);
+    win.on('blur', () => {
+      if (win.isDestroyed() || !win.isVisible()) return;
+      if (Date.now() - petInputShownAt < 150) return;
+      requestPetInputClose();
+    });
+    win.on('closed', () => {
+      if (petInputWindow === win) petInputWindow = null;
+    });
+    try {
+      await win.loadURL(`${server.url}/pet-input.html`);
+    } catch (error) {
+      if (!win.isDestroyed()) win.destroy();
+      throw error;
+    }
+    return win;
+  })();
+  try {
+    return await petInputCreating;
+  } finally {
+    petInputCreating = null;
+  }
+}
+
+function clearPetInputCloseTimer() {
+  if (!petInputCloseTimer) return;
+  clearTimeout(petInputCloseTimer);
+  petInputCloseTimer = null;
+}
+
+/** 立即隐藏输入窗（桌宠整体收起、退出等不需要动画的路径）。 */
+function hidePetInput() {
+  petInputHideEpoch += 1;
+  clearPetInputCloseTimer();
+  petInputClosing = false;
+  if (petInputWindow && !petInputWindow.isDestroyed() && petInputWindow.isVisible()) petInputWindow.hide();
+}
+
+/** 让渲染进程先播完退场动画再隐藏；渲染进程没响应时兜底直接隐藏。 */
+function requestPetInputClose() {
+  const win = petInputWindow;
+  if (!win || win.isDestroyed() || !win.isVisible()) return;
+  if (petInputClosing) return;
+  petInputClosing = true;
+  win.webContents.send('pet:input-closing');
+  clearPetInputCloseTimer();
+  petInputCloseTimer = setTimeout(() => {
+    petInputCloseTimer = null;
+    hidePetInput();
+  }, PET_INPUT_CLOSE_MS);
+}
+
+async function openPetInput() {
+  if (!petAllowed()) return false;
+  if (petInputWindow && !petInputWindow.isDestroyed() && petInputWindow.isVisible()) {
+    requestPetInputClose();
+    return false;
+  }
+  const inputEpoch = petInputHideEpoch;
+  const pet = await showPet();
+  if (!pet) return false;
+  let input;
+  try {
+    input = await ensurePetInputWindow();
+  } catch (error) {
+    console.error('[dsh-desktop-bot] failed to open pet input:', error?.message ?? error);
+    return false;
+  }
+  if (inputEpoch !== petInputHideEpoch || !petAllowed()) return false;
+  if (input.isVisible()) {
+    hidePetInput();
+    return false;
+  }
+  input.setBounds(inputBoundsForDisplay());
+  petInputShownAt = Date.now();
+  clearPetInputCloseTimer();
+  petInputClosing = false;
+  input.show();
+  input.focus();
+  // 页面还没加载完时 send 会被丢掉，补一次以免输入栏停在不可见的初始态。
+  if (input.webContents.isLoading()) input.webContents.once('did-finish-load', () => {
+    if (!input.isDestroyed() && input.isVisible()) input.webContents.send('pet:input-shown');
+  });
+  else input.webContents.send('pet:input-shown');
+  return true;
+}
+
+function destroyPetWindows() {
+  stopPetDrag();
+  stopPetCursorTracking();
+  clearPetInputCloseTimer();
+  petInputClosing = false;
+  if (petInputWindow && !petInputWindow.isDestroyed()) petInputWindow.destroy();
+  petInputWindow = null;
+  if (petWindow && !petWindow.isDestroyed()) petWindow.destroy();
+  petWindow = null;
+}
+
+async function openWorkspaceFromPet() {
+  hidePetInput();
+  try {
+    await openMainWindow(localOrigin);
+    hidePet();
+  } catch (error) {
+    console.error('[dsh-desktop-bot] failed to reopen workspace:', error?.message ?? error);
+  }
+}
+
+function ensureTray() {
+  if (tray) return;
+  try {
+    tray = new Tray(iconPath);
+    tray.setToolTip(APP_NAME);
+    tray.setContextMenu(Menu.buildFromTemplate([
+      { label: '打开工作台', click: () => void openWorkspaceFromPet() },
+      { label: '全局输入（Ctrl+Shift+Space）', click: () => void openPetInput() },
+      { type: 'separator' },
+      { label: '退出 DSH Desktop Bot', click: () => app.quit() },
+    ]));
+    tray.on('click', () => void openWorkspaceFromPet());
+  } catch (error) {
+    tray = null;
+    console.warn('[dsh-desktop-bot] failed to create tray icon:', error?.message ?? error);
+  }
+}
+
+function destroyTray() {
+  if (!tray) return;
+  tray.destroy();
+  tray = null;
+}
+
+function popupPetMenu(win) {
+  const menu = Menu.buildFromTemplate([
+    { label: '打开工作台', click: () => void openWorkspaceFromPet() },
+    { label: '全局输入（Ctrl+Shift+Space）', click: () => void openPetInput() },
+    { type: 'separator' },
+    { label: '退出 DSH Desktop Bot', click: () => app.quit() },
+  ]);
+  menu.popup({ window: win });
+}
+
+let petShortcutRegistered = false;
+
+function registerPetShortcut() {
+  if (petShortcutRegistered) return;
+  try {
+    const ok = globalShortcut.register(PET_SHORTCUT, () => void openPetInput());
+    if (ok) {
+      petShortcutRegistered = true;
+      console.log('[dsh-desktop-bot] desktop pet shortcut ready: Ctrl+Shift+Space');
+    }
+    else console.warn('[dsh-desktop-bot] desktop pet shortcut unavailable: Ctrl+Shift+Space');
+  } catch (error) {
+    console.warn('[dsh-desktop-bot] failed to register desktop pet shortcut:', error?.message ?? error);
+  }
+}
+
+function unregisterPetShortcut() {
+  if (!petShortcutRegistered) return;
+  try {
+    globalShortcut.unregister(PET_SHORTCUT);
+  } catch (error) {
+    console.warn('[dsh-desktop-bot] failed to unregister desktop pet shortcut:', error?.message ?? error);
+  } finally {
+    petShortcutRegistered = false;
+  }
+}
+
+/**
+ * 设置里的「桌宠模式」开关即时生效：开启时创建托盘、注册全局输入快捷键；
+ * 关闭时销毁托盘、撤销快捷键并关掉桌宠 / 全局输入窗口。
+ */
+function syncPetFeatureAvailability() {
+  if (petAllowed()) {
+    ensureTray();
+    registerPetShortcut();
+    return;
+  }
+  destroyTray();
+  unregisterPetShortcut();
+  destroyPetWindows();
+}
+
+function registerPetIpc() {
+  ipcMain.on('pet:drag-begin', (event) => {
+    const win = petWindowFromEvent(event);
+    if (!win) return;
+    stopPetDrag();
+    const bounds = win.getBounds();
+    const start = screen.getCursorScreenPoint();
+    let last = { x: bounds.x, y: bounds.y };
+    const timer = setInterval(() => {
+      if (!petDrag || petDrag.timer !== timer || win.isDestroyed()) return;
+      const cursor = screen.getCursorScreenPoint();
+      const next = clampPetPosition(
+        bounds.x + cursor.x - start.x,
+        bounds.y + cursor.y - start.y,
+        bounds.width,
+        bounds.height,
+      );
+      if (next.x === last.x && next.y === last.y) return;
+      win.setPosition(next.x, next.y, false);
+      last = next;
+    }, 16);
+    petDrag = { win, timer };
+  });
+  ipcMain.on('pet:drag-end', (event) => {
+    if (!petWindowFromEvent(event)) return;
+    stopPetDrag();
+    void savePetAnchor();
+  });
+  ipcMain.on('pet:set-interactive', (event, interactive) => {
+    const win = petWindowFromEvent(event);
+    if (!win) return;
+    // 窗口固定高度后，形象上方的透明区域不该挡住桌面：只有指针在形象 / 回复区上时才接收点击。
+    win.setIgnoreMouseEvents(!interactive, { forward: true });
+  });
+  ipcMain.on('pet:open-menu', (event) => {
+    const win = petWindowFromEvent(event);
+    if (win) popupPetMenu(win);
+  });
+  ipcMain.on('pet:open-workspace', (event) => {
+    if (!petWindowFromEvent(event)) return;
+    void openWorkspaceFromPet();
+  });
+  ipcMain.on('pet:open-external', (event, url) => {
+    if (!petWindowFromEvent(event)) return;
+    // 只放行 http / https / mailto，和工作台里的外链规则一致。
+    if (!isAllowedExternalUrl(url)) return;
+    void shell.openExternal(url);
+  });
+  ipcMain.on('pet:input-close', (event) => {
+    if (!petInputWindow || petInputWindow.isDestroyed()) return;
+    if (BrowserWindow.fromWebContents(event.sender) === petInputWindow) hidePetInput();
+  });
 }
 
 async function waitForCaptureWindow() {
@@ -183,8 +732,19 @@ async function boot() {
     mockMode: process.env.CLAW_MOCK_MODE,
     dataDir,
     log: false,
+    onSettingsChanged: () => syncPetFeatureAvailability(),
   });
-  const localOrigin = new URL(server.url).origin;
+  localOrigin = new URL(server.url).origin;
+  appDataDir = dataDir;
+  registerPetIpc();
+  const refreshPetTracking = () => {
+    if (!gazeTimer) return;
+    stopPetCursorTracking();
+    startPetCursorTracking();
+  };
+  screen.on('display-added', refreshPetTracking);
+  screen.on('display-removed', refreshPetTracking);
+  screen.on('display-metrics-changed', refreshPetTracking);
 
   ipcMain.on('win:minimize', (event) => {
     BrowserWindow.fromWebContents(event.sender)?.minimize();
@@ -228,6 +788,8 @@ async function boot() {
     pendingMainWindow = true;
     try {
       await openMainWindow(localOrigin);
+      hidePetInput();
+      hidePet();
       if (setupWindow && !setupWindow.isDestroyed()) setupWindow.hide();
       setTimeout(() => {
         if (setupWindow && !setupWindow.isDestroyed()) setupWindow.close();
@@ -256,6 +818,7 @@ async function boot() {
         body: '{}',
       });
       if (!response.ok) throw new Error(`重置初始化状态失败（${response.status}）`);
+      syncPetFeatureAvailability();
       if (!sender.isDestroyed()) sender.hide();
       await openSetupWindow(localOrigin);
       setTimeout(() => {
@@ -317,6 +880,14 @@ app.on('window-all-closed', () => {
 });
 
 app.on('before-quit', () => {
+  isQuitting = true;
+  stopPetDrag();
+  stopPetCursorTracking();
+  destroyTray();
   if (server) void server.close().catch(() => {});
   server = null;
+});
+
+app.on('will-quit', () => {
+  globalShortcut.unregisterAll();
 });

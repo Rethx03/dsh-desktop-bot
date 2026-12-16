@@ -8,6 +8,10 @@ node_modules/
 .app-data/
 app/public/bundle.js
 app/public/bundle.css
+app/public/bundle-pet.js
+app/public/bundle-pet.css
+app/public/bundle-pet-input.js
+app/public/bundle-pet-input.css
 release/
 *.log
 

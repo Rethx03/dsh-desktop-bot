@@ -4,6 +4,8 @@ import { createMarkdownTextRenderer } from 'claw-messages/markdown';
 import { mountBlobMark, AVATAR_PRESETS, COLOR_OPTIONS, SHAPE_OPTIONS } from 'blobmark/vanilla';
 import 'blobmark/style.css';
 import { ChatModel } from '../../src/ui/chat-model.js';
+import { buildModelOptions, describeModelSelection } from '../../src/ui/model-options.js';
+import { PET_EYE_COLORS, PET_EYE_DEFAULT_COLOR, normalizePetEyes } from '../../src/core/avatar-eyes.js';
 import { retryPayload } from '../../src/ui/retry.js';
 import { createTextRenderer } from '../../src/ui/text-renderer.js';
 import { patchMarkdown } from '../../src/ui/markdown-stream.js';
@@ -16,12 +18,16 @@ const scrollerEl = $('scroller');
 const entryNodes = new Map();
 const CHECK_ICON =
   '<svg class="menu-check" width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M3 7.4 5.8 10 11 4.4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+const SUBMENU_ICON =
+  '<svg class="menu-chev" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M4.5 2.75 7.75 6l-3.25 3.25" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 
 let model = new ChatModel();
 let avatar = null;
 /** 设置里放大的当前形象；形状缩略图按形状 id 记下来，换色时一起换。 */
 let avatarPreview = null;
 const shapeMarks = new Map();
+/** 眼睛切回「填充」时沿用的颜色；镂空状态下设置里读不到颜色。 */
+let lastEyeColor = PET_EYE_DEFAULT_COLOR;
 let stream = null;
 let state = null;
 let activeConversationId = null;
@@ -809,13 +815,14 @@ function connectEvents() {
 
 /* ---------------- 设置 ---------------- */
 
-/** 当前形象：形状 + 颜色。旧设置只存了 preset，按 preset 还原。 */
+/** 当前形象：形状 + 颜色 + 眼睛。旧设置只存了 preset，按 preset 还原。 */
 function avatarLook() {
   const saved = state.settings.avatar ?? {};
   const preset = AVATAR_PRESETS[saved.preset] ?? AVATAR_PRESETS.classic;
   return {
     shape: SHAPE_OPTIONS.some((option) => option.id === saved.shape) ? saved.shape : preset.shape,
     color: COLOR_OPTIONS.some((option) => option.id === saved.color) ? saved.color : preset.color,
+    eyes: normalizePetEyes(saved.eyes),
   };
 }
 
@@ -883,22 +890,28 @@ function wireAvatarGaze() {
   });
 }
 
-/** 把形状、颜色落到所有形象上：左栏、设置里的预览、形状缩略图。 */
+/** 把形状、颜色、眼睛落到所有形象上：左栏、设置里的预览、形状缩略图。 */
 function applyLook(look) {
   state.settings.avatar = look;
+  if (look.eyes.mode === 'fill') lastEyeColor = look.eyes.color;
   avatar?.setShape(look.shape);
   avatar?.setColor(look.color);
+  avatar?.setConfig({ eyes: look.eyes });
   avatarPreview?.setShape(look.shape);
   avatarPreview?.setColor(look.color);
-  for (const mark of shapeMarks.values()) mark.setColor(look.color);
+  avatarPreview?.setConfig({ eyes: look.eyes });
+  for (const mark of shapeMarks.values()) {
+    mark.setColor(look.color);
+    mark.setConfig({ eyes: look.eyes });
+  }
   syncAvatarPicker();
 }
 
 /** 先换形象再落库；落库失败就换回去，不让界面和设置分家。 */
 async function chooseLook(patch) {
   const previous = avatarLook();
-  const next = { ...previous, ...patch };
-  if (next.shape === previous.shape && next.color === previous.color) return;
+  const next = { ...previous, ...patch, eyes: normalizePetEyes(patch.eyes ?? previous.eyes) };
+  if (JSON.stringify(next) === JSON.stringify(previous)) return;
   applyLook(next);
   try {
     await api('/api/settings', { method: 'PUT', body: JSON.stringify({ avatar: next }) });
@@ -910,20 +923,21 @@ async function chooseLook(patch) {
 
 /** 设置里放大的当前形象：和左栏是同一个形象，跟着事件换状态。 */
 function syncAvatarPreview() {
-  const { shape, color } = avatarLook();
+  const { shape, color, eyes } = avatarLook();
   if (avatarPreview) {
     avatarPreview.setShape(shape);
     avatarPreview.setColor(color);
+    avatarPreview.setConfig({ eyes });
     return;
   }
-  avatarPreview = mountBlobMark($('avatar-preview'), { shape, color, size: 168, interactive: false, ariaLabel: '当前形象' });
+  avatarPreview = mountBlobMark($('avatar-preview'), { shape, color, eyes, size: 168, interactive: false, ariaLabel: '当前形象' });
 }
 
 /** 形状和色板只建一次，之后就地切换选中态：边框能过渡，键盘焦点也不会丢。 */
 function renderAvatarPicker() {
   const shapeGrid = $('shape-grid');
   if (shapeGrid.childElementCount === 0) {
-    const { color } = avatarLook();
+    const { color, eyes } = avatarLook();
     for (const option of SHAPE_OPTIONS) {
       const button = document.createElement('button');
       button.type = 'button';
@@ -937,6 +951,7 @@ function renderAvatarPicker() {
       const mark = mountBlobMark(button, {
         shape: option.id,
         color,
+        eyes,
         size: 36,
         reducedMotion: true,
         interactive: false,
@@ -962,12 +977,49 @@ function renderAvatarPicker() {
       colorGrid.appendChild(button);
     }
   }
+
+  // 眼睛：模式用分段控件，颜色沿用色板，最后跟一个取色器。
+  const eyeSeg = $('eye-seg');
+  if (eyeSeg.dataset.wired !== 'true') {
+    eyeSeg.dataset.wired = 'true';
+    for (const button of eyeSeg.children) {
+      button.addEventListener('click', () => void chooseEyeMode(button.dataset.eyeMode));
+    }
+  }
+  const eyeGrid = $('eye-color-grid');
+  if (eyeGrid.querySelector('.color-option') === null) {
+    const custom = $('eye-color-custom');
+    for (const option of PET_EYE_COLORS) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'color-option';
+      button.dataset.eyeColor = option.id;
+      button.style.setProperty('--swatch', option.id);
+      button.setAttribute('role', 'radio');
+      button.title = option.label;
+      button.setAttribute('aria-label', option.label);
+      button.addEventListener('click', () => void chooseLook({ eyes: { mode: 'fill', color: option.id } }));
+      eyeGrid.insertBefore(button, custom);
+    }
+    // 取色器拖动时 input 事件会连着发很多次，落地用 change（松开时才触发）。
+    $('eye-color-custom-input').addEventListener('change', (event) => {
+      void chooseLook({ eyes: { mode: 'fill', color: event.target.value } });
+    });
+  }
+
   syncAvatarPicker();
   syncAvatarPreview();
 }
 
+/** 切回「填充」时沿用上次选的眼睛颜色：镂空状态下设置里读不到颜色。 */
+function chooseEyeMode(mode) {
+  if (mode === 'cutout') return chooseLook({ eyes: { mode: 'cutout' } });
+  return chooseLook({ eyes: { mode: 'fill', color: lastEyeColor } });
+}
+
 function syncAvatarPicker() {
-  const { shape, color } = avatarLook();
+  const { shape, color, eyes } = avatarLook();
+  if (eyes.mode === 'fill') lastEyeColor = eyes.color;
   for (const button of $('shape-grid').children) {
     const active = button.dataset.shape === shape;
     button.classList.toggle('is-active', active);
@@ -978,19 +1030,40 @@ function syncAvatarPicker() {
     button.classList.toggle('is-active', active);
     button.setAttribute('aria-checked', String(active));
   }
+  for (const button of $('eye-seg').children) {
+    button.setAttribute('aria-checked', String(button.dataset.eyeMode === eyes.mode));
+  }
+  const filled = eyes.mode === 'fill';
+  for (const button of $('eye-color-grid').querySelectorAll('.color-option')) {
+    const active = filled && button.dataset.eyeColor === eyes.color;
+    button.classList.toggle('is-active', active);
+    button.setAttribute('aria-checked', String(active));
+  }
+  const custom = $('eye-color-custom');
+  const customInput = $('eye-color-custom-input');
+  const customColor = filled ? eyes.color : lastEyeColor;
+  custom.classList.toggle('is-active', filled && !PET_EYE_COLORS.some((option) => option.id === eyes.color));
+  custom.style.setProperty('--swatch', customColor);
+  if (customInput.value.toLowerCase() !== customColor) customInput.value = customColor;
+  $('eye-color-group').classList.toggle('is-disabled', !filled);
 }
 
 /* ---------------- 下拉（设置里的模型、引导页的默认模型共用） ---------------- */
 
 /**
  * 触发器 + 浮层菜单。
- * options() 返回 [{ value, label, group? }]，value() 返回当前选中值，choose(value) 负责落地。
+ * options() 返回 [{ value, label, group?, children? }]。
+ * 带 children 的选项进入二级列表（思考强度）；choose(value, childValue?) 负责落地。
  */
 function createDropdown({ trigger, container, id, label, options, value, choose }) {
   let menu = null;
   let open = false;
   let active = -1;
   let timer = null;
+  /** 当前打开的二级列表对应的模型选项；null 表示一级模型列表。 */
+  let paneOption = null;
+  /** 从二级列表返回时，焦点回到打开它的模型行。 */
+  let parentActive = -1;
 
   const ensureMenu = () => {
     if (menu) return menu;
@@ -1006,10 +1079,13 @@ function createDropdown({ trigger, container, id, label, options, value, choose 
     return menu;
   };
 
+  /** 当前这一级可导航的选项（一级是模型，二级是思考强度）。 */
+  const currentChoices = () => (paneOption ? paneOption.children ?? [] : options());
+
   const setActive = (index, scroll = true) => {
     const items = ensureMenu().querySelectorAll('.menu-item');
     if (items.length === 0) return;
-    active = (index + items.length) % items.length;
+    active = ((index % items.length) + items.length) % items.length;
     items.forEach((item, i) => item.classList.toggle('is-active', i === active));
     const current = items[active];
     trigger.setAttribute('aria-activedescendant', current.id);
@@ -1019,6 +1095,8 @@ function createDropdown({ trigger, container, id, label, options, value, choose 
   const close = () => {
     if (!open) return;
     open = false;
+    paneOption = null;
+    parentActive = -1;
     trigger.setAttribute('aria-expanded', 'false');
     trigger.removeAttribute('aria-activedescendant');
     ensureMenu().setAttribute('data-open', 'false');
@@ -1028,14 +1106,62 @@ function createDropdown({ trigger, container, id, label, options, value, choose 
     }, 180);
   };
 
-  const pick = (option) => {
+  const pick = (option, childValue) => {
     close();
-    choose(option.value);
+    choose(option.value, childValue);
   };
 
   const render = () => {
     const node = ensureMenu();
     node.textContent = '';
+    node.setAttribute('aria-label', paneOption ? '思考强度' : label);
+
+    if (paneOption) {
+      const head = document.createElement('div');
+      head.className = 'menu-pane-head';
+      const back = document.createElement('button');
+      back.type = 'button';
+      back.className = 'menu-back';
+      back.setAttribute('aria-label', '返回模型列表');
+      back.textContent = '← 返回';
+      back.addEventListener('click', () => backToModels());
+      head.appendChild(back);
+      const model = document.createElement('span');
+      model.className = 'menu-pane-model';
+      model.textContent = paneOption.label;
+      model.title = paneOption.group ? `${paneOption.group} · ${paneOption.label}` : paneOption.label;
+      head.appendChild(model);
+      node.appendChild(head);
+
+      const heading = document.createElement('div');
+      heading.className = 'menu-group';
+      heading.textContent = '思考强度';
+      node.appendChild(heading);
+
+      (paneOption.children ?? []).forEach((child, index) => {
+        const item = document.createElement('div');
+        item.className = 'menu-item';
+        item.id = `${id}-effort-${index}`;
+        item.setAttribute('role', 'option');
+        item.setAttribute('aria-selected', String(child.selected === true));
+        const text = document.createElement('span');
+        text.className = 'menu-item-text';
+        text.textContent = child.label;
+        item.appendChild(text);
+        if (child.default === true) {
+          const tag = document.createElement('span');
+          tag.className = 'menu-tag';
+          tag.textContent = '默认';
+          item.appendChild(tag);
+        }
+        item.insertAdjacentHTML('beforeend', CHECK_ICON);
+        item.addEventListener('click', () => pick(paneOption, child.value));
+        item.addEventListener('mousemove', () => setActive(index, false));
+        node.appendChild(item);
+      });
+      return;
+    }
+
     let group = null;
     options().forEach((option, index) => {
       if (option.group && option.group !== group) {
@@ -1045,17 +1171,23 @@ function createDropdown({ trigger, container, id, label, options, value, choose 
         heading.textContent = group;
         node.appendChild(heading);
       }
+      const hasChildren = Array.isArray(option.children) && option.children.length > 0;
       const item = document.createElement('div');
       item.className = 'menu-item';
       item.id = `${id}-option-${index}`;
       item.setAttribute('role', 'option');
       item.setAttribute('aria-selected', String(option.value === value()));
+      item.title = hasChildren ? `${option.label} · 选择思考强度` : option.label;
       const text = document.createElement('span');
       text.className = 'menu-item-text';
       text.textContent = option.label;
       item.appendChild(text);
+      if (hasChildren) item.insertAdjacentHTML('beforeend', SUBMENU_ICON);
       item.insertAdjacentHTML('beforeend', CHECK_ICON);
-      item.addEventListener('click', () => pick(option));
+      item.addEventListener('click', () => {
+        if (hasChildren) enterEffort(option, index);
+        else pick(option);
+      });
       item.addEventListener('mousemove', () => setActive(index, false));
       node.appendChild(item);
     });
@@ -1079,8 +1211,28 @@ function createDropdown({ trigger, container, id, label, options, value, choose 
     node.style.left = `${Math.max(margin, left)}px`;
   };
 
+  const enterEffort = (option, modelIndex) => {
+    parentActive = modelIndex;
+    paneOption = option;
+    render();
+    ensureMenu().scrollTop = 0;
+    position();
+    const index = (paneOption.children ?? []).findIndex((child) => child.selected === true);
+    setActive(index < 0 ? 0 : index);
+  };
+
+  const backToModels = () => {
+    paneOption = null;
+    render();
+    ensureMenu().scrollTop = 0;
+    position();
+    setActive(parentActive < 0 ? 0 : parentActive);
+  };
+
   const openMenu = () => {
     if (open || trigger.disabled) return;
+    paneOption = null;
+    parentActive = -1;
     render();
     open = true;
     trigger.setAttribute('aria-expanded', 'true');
@@ -1099,7 +1251,6 @@ function createDropdown({ trigger, container, id, label, options, value, choose 
     else openMenu();
   });
   trigger.addEventListener('keydown', (event) => {
-    const list = options();
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault();
       if (!open) openMenu();
@@ -1109,7 +1260,22 @@ function createDropdown({ trigger, container, id, label, options, value, choose 
     if (event.key === 'Home' || event.key === 'End') {
       if (!open) return;
       event.preventDefault();
-      setActive(event.key === 'Home' ? 0 : list.length - 1);
+      const list = currentChoices();
+      if (list.length > 0) setActive(event.key === 'Home' ? 0 : list.length - 1);
+      return;
+    }
+    if (event.key === 'ArrowRight') {
+      if (!open || paneOption) return;
+      const option = options()[active];
+      if (option?.children?.length) {
+        event.preventDefault();
+        enterEffort(option, active);
+      }
+      return;
+    }
+    if ((event.key === 'ArrowLeft' || event.key === 'Backspace') && open && paneOption) {
+      event.preventDefault();
+      backToModels();
       return;
     }
     if (event.key === 'Enter' || event.key === ' ') {
@@ -1118,16 +1284,25 @@ function createDropdown({ trigger, container, id, label, options, value, choose 
         openMenu();
         return;
       }
+      const list = currentChoices();
+      if (paneOption) {
+        const child = list[active];
+        if (child) pick(paneOption, child.value);
+        return;
+      }
       const option = list[active];
-      if (option) pick(option);
+      if (!option) return;
+      if (option.children?.length) enterEffort(option, active);
+      else pick(option);
       return;
     }
     if (event.key === 'Escape') {
       if (!open) return;
-      // 菜单开着时 Esc 只关菜单，不连带关掉外层弹框
+      // 菜单开着时 Esc 只关菜单（或从二级返回一级），不连带关掉外层弹框
       event.preventDefault();
       event.stopPropagation();
-      close();
+      if (paneOption) backToModels();
+      else close();
       return;
     }
     if (event.key === 'Tab') close();
@@ -1144,25 +1319,35 @@ function createDropdown({ trigger, container, id, label, options, value, choose 
   return {
     close,
     isOpen: () => open,
-    /** 菜单开着时数据变了就重画一次 */
-    refresh: () => open && render(),
+    /** 菜单开着时数据变了就重画一次；二级列表对应的模型消失时收起菜单。 */
+    refresh: () => {
+      if (!open) return;
+      if (paneOption) {
+        const nextOption = options().find((option) => option.value === paneOption.value);
+        if (!nextOption?.children?.length) {
+          close();
+          return;
+        }
+        paneOption = nextOption;
+        render();
+        position();
+        const index = nextOption.children.findIndex((child) => child.selected === true);
+        setActive(index < 0 ? 0 : index);
+        return;
+      }
+      render();
+      position();
+      const list = options();
+      const currentIndex = list.findIndex((option) => option.value === value());
+      if (list.length > 0) setActive(currentIndex < 0 ? 0 : currentIndex);
+    },
   };
 }
 
 /* ---------------- 设置里的模型下拉 ---------------- */
 
 function modelOptions() {
-  const options = [];
-  for (const provider of modelCatalog ?? []) {
-    for (const entry of provider.models) {
-      options.push({
-        value: `${provider.provider}/${entry.id}`,
-        label: entry.name ?? entry.id,
-        group: provider.name ?? provider.provider,
-      });
-    }
-  }
-  return options;
+  return buildModelOptions(modelCatalog, state.settings.model);
 }
 
 function currentModelValue() {
@@ -1174,13 +1359,15 @@ function syncModelTrigger() {
   const trigger = $('model-select');
   const options = modelOptions();
   const current = options.find((option) => option.value === currentModelValue());
+  const description = current ? describeModelSelection(current, state.settings.model) : null;
   let text;
   if (modelCatalog === null) text = '加载中…';
   else if (options.length === 0) text = modelCatalogError ? '读取失败' : '暂无模型';
-  else text = current?.label ?? '选择模型';
+  else text = description?.text ?? '选择模型';
   trigger.querySelector('.select-value').textContent = text;
   trigger.disabled = options.length === 0;
-  trigger.title = current ? `${current.group} · ${current.label}` : '';
+  trigger.title = description?.title ?? '';
+  trigger.setAttribute('aria-label', description ? `模型：${description.text}` : '模型');
 }
 
 /** 读模型目录：成功就填下拉，失败就把原因写在「检查连接」那一行。 */
@@ -1199,14 +1386,68 @@ async function loadModelCatalog() {
   modelDropdown?.refresh();
 }
 
-async function chooseModel(value) {
-  if (value === currentModelValue()) return;
-  const previous = state.settings.model;
+let modelRefreshing = false;
+
+/** 刷新模型：先把 DSH Desktop 的模型提供商同步到当前 DSH profile，再重读目录。 */
+async function refreshModelConfig() {
+  if (modelRefreshing) return;
+  modelRefreshing = true;
+  const button = $('refresh-models');
+  const original = button.textContent;
+  const status = $('check-result');
+  button.disabled = true;
+  button.textContent = '同步中…';
+  status.textContent = '正在同步 DSH 模型配置…';
+  try {
+    const result = await api('/api/models/refresh', { method: 'POST', body: '{}' });
+    modelCatalog = result.providers ?? [];
+    modelCatalogError = '';
+    if (result.model) state.settings.model = result.model;
+    const count = modelOptions().length;
+    const sync = result.sync ?? {};
+    if (sync.mock) {
+      status.textContent = `已刷新 · ${count} 个模型`;
+    } else if (!sync.sourceFound) {
+      status.textContent = `未找到 DSH Desktop 模型配置 · ${count} 个模型`;
+    } else if (sync.changed) {
+      const names = Array.isArray(sync.providers) ? sync.providers : [];
+      status.textContent = `已同步 DSH 模型 · ${count} 个模型`;
+      notify(names.length > 0 ? `已从 DSH 同步模型提供商：${names.join('、')}` : '已同步 DSH 模型配置', { tone: 'ok' });
+    } else if ((sync.modelEntries ?? 0) === 0) {
+      status.textContent = `DSH Desktop 未配置模型提供商 · ${count} 个模型`;
+    } else {
+      status.textContent = `已是最新 · ${count} 个模型`;
+    }
+  } catch (error) {
+    modelCatalogError = error.message;
+    status.textContent = `刷新失败：${error.message}`;
+    notify(`刷新模型失败：${error.message}`, { tone: 'fail' });
+  } finally {
+    modelRefreshing = false;
+    button.disabled = false;
+    button.textContent = original;
+    syncModelTrigger();
+    modelDropdown?.refresh();
+  }
+}
+
+async function chooseModel(value, effort) {
   const [provider, id] = value.split('/');
-  state.settings.model = { provider, id };
+  const next = {
+    provider,
+    id,
+    ...(typeof effort === 'string' && effort !== '' ? { reasoningEffort: effort } : {}),
+  };
+  const previous = state.settings.model;
+  const unchanged = previous
+    && previous.provider === next.provider
+    && previous.id === next.id
+    && (previous.reasoningEffort ?? null) === (next.reasoningEffort ?? null);
+  if (unchanged) return;
+  state.settings.model = next;
   syncModelTrigger();
   try {
-    await api('/api/settings', { method: 'PUT', body: JSON.stringify({ model: { provider, id } }) });
+    await api('/api/settings', { method: 'PUT', body: JSON.stringify({ model: next }) });
   } catch (error) {
     state.settings.model = previous;
     syncModelTrigger();
@@ -1303,10 +1544,24 @@ function wireSettings() {
       await api('/api/settings', { method: 'PUT', body: JSON.stringify({ theme }) });
     });
   }
-  $('self-feedback').addEventListener('click', async () => {
-    const next = $('self-feedback').getAttribute('aria-checked') !== 'true';
-    $('self-feedback').setAttribute('aria-checked', String(next));
-    await api('/api/settings', { method: 'PUT', body: JSON.stringify({ selfFeedback: { enabled: next } }) });
+  $('pet-mode').addEventListener('click', async () => {
+    const button = $('pet-mode');
+    const next = button.getAttribute('aria-checked') !== 'true';
+    const previous = state.settings.petMode?.enabled !== false;
+    button.setAttribute('aria-checked', String(next));
+    button.disabled = true;
+    try {
+      const result = await api('/api/settings', { method: 'PUT', body: JSON.stringify({ petMode: { enabled: next } }) });
+      state.settings.petMode = result.settings?.petMode ?? { enabled: next };
+      syncSettingsControls();
+      notify(next ? '桌宠模式已开启：关闭工作台后进入桌宠' : '桌宠模式已关闭：关闭工作台将退出应用', { tone: next ? 'ok' : 'warn' });
+    } catch (error) {
+      state.settings.petMode = { enabled: previous };
+      syncSettingsControls();
+      notify(`切换桌宠模式失败：${error.message}`, { tone: 'fail' });
+    } finally {
+      button.disabled = false;
+    }
   });
   for (const button of document.querySelectorAll('#permission-seg .seg-item')) {
     button.addEventListener('click', async () => {
@@ -1323,13 +1578,14 @@ function wireSettings() {
     label: '模型',
     options: modelOptions,
     value: currentModelValue,
-    choose: (value) => void chooseModel(value),
+    choose: (value, effort) => void chooseModel(value, effort),
   });
   $('check-connection').addEventListener('click', async () => {
     $('check-result').textContent = '检查中…';
     await loadModelCatalog();
     if (!modelCatalogError) $('check-result').textContent = `正常 · ${modelOptions().length} 个模型`;
   });
+  $('refresh-models').addEventListener('click', () => void refreshModelConfig());
   $('workspace-change').addEventListener('click', async () => {
     if (!window.clawShell?.chooseDirectory) {
       notify('当前环境不支持选择目录', { tone: 'warn' });
@@ -1378,7 +1634,7 @@ function syncSettingsControls() {
   for (const button of document.querySelectorAll('#permission-seg .seg-item')) {
     button.setAttribute('aria-checked', String(button.dataset.permission === state.settings.permission));
   }
-  $('self-feedback').setAttribute('aria-checked', String(state.settings.selfFeedback.enabled));
+  $('pet-mode').setAttribute('aria-checked', String(state.settings.petMode?.enabled !== false));
   $('workspace-path').textContent = state.workspace ?? '—';
   $('about-version').textContent = state.version ?? '—';
   $('about-runtime').textContent = state.mock ? 'mock runtime' : 'DeepSeek Harness';
@@ -2230,7 +2486,6 @@ async function wireSetup(initialState) {
       workspace,
       theme,
       permission,
-      selfFeedback: { enabled: settings.selfFeedback?.enabled !== false },
     };
     if (setupModelValue) {
       try {

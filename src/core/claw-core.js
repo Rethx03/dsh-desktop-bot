@@ -31,6 +31,7 @@ export const CORE_ERRORS = Object.freeze({
   UNKNOWN_CONVERSATION: 'CLAW_UNKNOWN_CONVERSATION',
   SESSION_LOST: 'CLAW_SESSION_LOST',
   RUNTIME_DOWN: 'CLAW_RUNTIME_DOWN',
+  MAINTENANCE: 'CLAW_CORE_MAINTENANCE',
 });
 
 /** 自发反馈的默认动作：只产出短观察，不调工具。 */
@@ -61,6 +62,7 @@ export class ClawCore {
   #pendingApprovals = new Map();
   #pendingQuestions = new Map();
   #closed = false;
+  #maintenance = false;
 
   constructor({
     store,
@@ -121,6 +123,23 @@ export class ClawCore {
     }
     const core = new ClawCore({ store, memory: memoryStore, clientFactory: factory, ...options });
     return core;
+  }
+
+  /** 是否有正在运行或排队的轮次。重启 DSH runtime 前必须为空闲。 */
+  get isBusy() {
+    return Boolean(this.#active) || this.#queue.length > 0;
+  }
+
+  /**
+   * 临时停止接收新轮次。模型配置同步在检查空闲与重启 runtime 之间打开
+   * 这个闸门，避免刚通过路由检查的请求在新 core 起来前后夹进来。
+   */
+  beginMaintenance() {
+    this.#maintenance = true;
+  }
+
+  endMaintenance() {
+    this.#maintenance = false;
   }
 
   /* ---------------- 生命周期 ---------------- */
@@ -293,6 +312,9 @@ export class ClawCore {
     newEpisode = false,
   } = {}) {
     if (this.#closed) throw coreError(CORE_ERRORS.CLOSED, 'core is closed');
+    if (this.#maintenance) {
+      throw coreError(CORE_ERRORS.MAINTENANCE, '正在同步 DSH 模型配置，请稍后再发送');
+    }
     const conversation = this.#store.getConversation(conversationId);
     if (!conversation) throw coreError(CORE_ERRORS.UNKNOWN_CONVERSATION, `unknown conversation: ${conversationId}`);
     if (conversation.sessionLost) {

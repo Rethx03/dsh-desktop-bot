@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>DSH Desktop Bot</title>
+<link rel="stylesheet" href="./bundle-pet-input.css" />
+</head>
+<body>
+<div class="gate-root" id="gate-root" data-theme="dark">
+  <form class="gate" id="gate" autocomplete="off">
+    <span class="gate-icon" aria-hidden="true">
+      <svg viewBox="0 0 20 20" fill="none">
+        <circle cx="8.6" cy="8.6" r="5.4" stroke="currentColor" stroke-width="1.6" />
+        <path d="M12.7 12.7 16.8 16.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+      </svg>
+    </span>
+    <input class="gate-input" id="prompt" type="text" placeholder="告诉 Bot 要做什么…" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="告诉 Bot 要做什么" />
+    <span class="gate-pending" id="pending-chip" hidden>
+      <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M9.2 2.4H5a1.6 1.6 0 0 0-1.6 1.6v8a1.6 1.6 0 0 0 1.6 1.6h6a1.6 1.6 0 0 0 1.6-1.6V6.2L9.2 2.4Z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/><path d="M9.2 2.4v3.8h3.4" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/></svg>
+      <span id="pending-label"></span>
+    </span>
+    <button class="gate-send" id="send" type="submit" aria-label="发送">
+      <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 12.4V3.8M3.8 8 8 3.8 12.2 8" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    </button>
+  </form>
+  <div class="gate-foot">
+    <span class="gate-status" id="status" role="status" aria-live="polite"></span>
+    <span class="gate-keys"><kbd>↵</kbd>发送<kbd>esc</kbd>关闭</span>
+  </div>
+</div>
+<script type="module" src="./bundle-pet-input.js"></script>
+</body>
+</html>

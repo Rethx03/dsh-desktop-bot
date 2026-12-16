@@ -9,16 +9,24 @@ import { fileURLToPath } from 'node:url';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, '..');
 
-await build({
-  entryPoints: [path.join(here, 'public', 'app.js')],
-  bundle: true,
-  format: 'esm',
-  platform: 'browser',
-  target: 'es2022',
-  outfile: path.join(here, 'public', 'bundle.js'),
-  loader: { '.css': 'css' },
-  logLevel: 'info',
-  absWorkingDir: root,
-});
+const entries = [
+  ['app.js', 'bundle.js'],
+  ['pet.js', 'bundle-pet.js'],
+  ['pet-input.js', 'bundle-pet-input.js'],
+];
 
-console.log('built app/public/bundle.js + bundle.css');
+for (const [entry, output] of entries) {
+  await build({
+    entryPoints: [path.join(here, 'public', entry)],
+    bundle: true,
+    format: 'esm',
+    platform: 'browser',
+    target: 'es2022',
+    outfile: path.join(here, 'public', output),
+    loader: { '.css': 'css' },
+    logLevel: 'info',
+    absWorkingDir: root,
+  });
+}
+
+console.log('built app/public/bundle.js, bundle-pet.js, bundle-pet-input.js (+ css)');

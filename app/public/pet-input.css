@@ -1,0 +1,237 @@
+/* 全局输入窗：透明窗口里的一条 Spotlight 风格输入栏，样式跟随设置里的主题。 */
+
+:root {
+  color-scheme: dark;
+  --gate-surface: rgba(44, 44, 48, 0.74);
+  --gate-hairline: rgba(255, 255, 255, 0.14);
+  --gate-inner: rgba(255, 255, 255, 0.1);
+  --gate-text: #f5f5f7;
+  --gate-placeholder: rgba(235, 235, 245, 0.4);
+  --gate-muted: rgba(235, 235, 245, 0.62);
+  --gate-faint: rgba(235, 235, 245, 0.5);
+  --gate-fill: rgba(255, 255, 255, 0.09);
+  --gate-fill-hover: rgba(255, 255, 255, 0.15);
+  --gate-accent: #17b98f;
+  --gate-shadow: 0 18px 44px rgba(0, 0, 0, 0.46), 0 2px 8px rgba(0, 0, 0, 0.24);
+  --gate-text-shadow: 0 1px 3px rgba(0, 0, 0, 0.45);
+  --gate-danger: #ff6b6b;
+  --gate-warn: #f0b429;
+  --gate-ok: #4cd49c;
+}
+
+[data-theme='light'] {
+  color-scheme: light;
+  --gate-surface: rgba(250, 250, 252, 0.8);
+  --gate-hairline: rgba(0, 0, 0, 0.11);
+  --gate-inner: rgba(255, 255, 255, 0.75);
+  --gate-text: #1d1d1f;
+  --gate-placeholder: rgba(60, 60, 67, 0.4);
+  --gate-muted: rgba(60, 60, 67, 0.66);
+  --gate-faint: rgba(60, 60, 67, 0.55);
+  --gate-fill: rgba(0, 0, 0, 0.055);
+  --gate-fill-hover: rgba(0, 0, 0, 0.1);
+  --gate-accent: #0c8c6d;
+  --gate-shadow: 0 18px 44px rgba(15, 20, 40, 0.2), 0 2px 8px rgba(15, 20, 40, 0.08);
+  --gate-text-shadow: 0 1px 2px rgba(255, 255, 255, 0.7);
+  --gate-danger: #cf3b3b;
+  --gate-warn: #a8690b;
+  --gate-ok: #1f8f68;
+}
+
+[hidden] { display: none !important; }
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  background: transparent;
+  overflow: hidden;
+}
+
+body {
+  color: var(--gate-text);
+  font-family: 'Segoe UI Variable Text', 'Segoe UI', 'Microsoft YaHei UI', 'PingFang SC', system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* 整窗进出场：窗口本身是瞬时显隐的，观感全靠这里的过渡。 */
+.gate-root {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 26px 50px 0;
+  opacity: 0;
+  transform: translateY(-10px) scale(0.972);
+  transform-origin: 50% 0;
+  transition: opacity 150ms ease, transform 170ms cubic-bezier(0.16, 1, 0.3, 1);
+  will-change: opacity, transform;
+}
+.gate-root.is-open {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+}
+.gate-root.is-leaving {
+  opacity: 0;
+  transform: translateY(-6px) scale(0.985);
+  transition: opacity 120ms ease-in, transform 130ms ease-in;
+}
+
+.gate {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  max-width: 620px;
+  height: 56px;
+  padding: 0 10px 0 18px;
+  border: 1px solid var(--gate-hairline);
+  border-radius: 16px;
+  background: var(--gate-surface);
+  box-shadow: var(--gate-shadow), inset 0 1px 0 var(--gate-inner);
+  backdrop-filter: blur(34px) saturate(180%);
+  transition: border-color 160ms ease;
+}
+.gate:focus-within {
+  border-color: color-mix(in srgb, var(--gate-text) 26%, transparent);
+}
+
+.gate-icon {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  color: var(--gate-muted);
+  transition: color 160ms ease, opacity 160ms ease;
+}
+.gate-icon svg { width: 20px; height: 20px; }
+
+.gate-input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--gate-text);
+  font: inherit;
+  font-size: 19px;
+  line-height: 1.3;
+  letter-spacing: 0.01em;
+  caret-color: var(--gate-accent);
+  user-select: text;
+}
+.gate-input::placeholder { color: var(--gate-placeholder); }
+.gate-input:disabled { opacity: 0.6; }
+
+.gate-pending {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 999px;
+  background: var(--gate-fill);
+  color: var(--gate-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.gate-pending svg { flex: none; width: 13px; height: 13px; }
+
+.gate-send {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--gate-fill);
+  color: var(--gate-faint);
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease, transform 140ms ease, filter 140ms ease;
+}
+.gate-send svg { width: 15px; height: 15px; }
+.gate-send:not(:disabled) { background: var(--gate-accent); color: #fff; }
+.gate-send:hover:not(:disabled) { filter: brightness(1.08); }
+.gate-send:active:not(:disabled) { transform: scale(0.94); }
+.gate-send:disabled { cursor: default; }
+.gate-send:focus-visible { outline: 2px solid var(--gate-accent); outline-offset: 2px; }
+
+/* 底栏不带底板，只留一行很轻的提示文字。 */
+.gate-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  max-width: 620px;
+  height: 18px;
+  padding: 0 10px;
+  color: var(--gate-faint);
+  font-size: 11.5px;
+  text-shadow: var(--gate-text-shadow);
+}
+.gate-status {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--gate-muted);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.gate-status[data-tone='warn'] { color: var(--gate-warn); }
+.gate-status[data-tone='fail'] { color: var(--gate-danger); }
+.gate-status[data-tone='ok'] { color: var(--gate-ok); }
+.gate-keys {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: auto;
+  white-space: nowrap;
+}
+.gate kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 17px;
+  margin-left: 4px;
+  padding: 0 5px;
+  border-radius: 5px;
+  background: var(--gate-fill);
+  color: var(--gate-muted);
+  font-family: inherit;
+  font-size: 10.5px;
+  line-height: 1;
+}
+.gate kbd:first-child { margin-left: 0; }
+
+/* 处理中：图标轻微呼吸，提示这一条还没发出去。 */
+.gate[data-busy='true'] .gate-icon { animation: icon-breathe 1.5s ease-in-out infinite; }
+
+@keyframes icon-breathe {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.45; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+  }
+}

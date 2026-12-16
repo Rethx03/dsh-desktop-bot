@@ -56,6 +56,15 @@ function createFakeAgent({ sessionId = 's1', cwd = 'C:\\work' } = {}) {
     injected: [],
     followups: [],
     cancelled: [],
+    selectedModel: null,
+    modelSelections: [],
+    model: {
+      current: () => agent.selectedModel,
+      select: (selection) => {
+        agent.selectedModel = selection;
+        agent.modelSelections.push(selection);
+      },
+    },
     whenIdle() {
       return idle;
     },
@@ -128,6 +137,38 @@ test('宿主 cancel 会调用 DSH agent.cancel，并让结果收敛为 cancelled
   const result = frames.find((frame) => frame.type === 'result');
   assert.equal(result.status, 'cancelled');
   assert.equal(result.stop_reason, 'aborted');
+});
+
+test('运行中的 agent 会按本轮命令切换模型与思考强度', async () => {
+  const agent = createFakeAgent();
+  const ctx = makeContext();
+  agent.bind(ctx);
+  const { server } = makeServer(ctx);
+  stubAgent(server, agent);
+  agent.selectedModel = { provider: 'p', model: 'm', reasoningEffort: 'low' };
+
+  const first = server.handleLine(JSON.stringify(executeCommand({
+    model: { provider: 'p', id: 'm' },
+    reasoning_effort: 'high',
+  })));
+  await waitFor(() => agent.followups.length === 1);
+  assert.deepEqual(agent.modelSelections.at(-1), {
+    provider: 'p',
+    model: 'm',
+    reasoningEffort: 'high',
+  });
+  agent.finish({ kind: 'completed' });
+  await first;
+
+  const second = server.handleLine(JSON.stringify(executeCommand({
+    request_id: 'r2',
+    model: { provider: 'p', id: 'm' },
+    reasoning_effort: 'high',
+  })));
+  await waitFor(() => agent.followups.length === 2);
+  assert.equal(agent.modelSelections.length, 1, '已生效的选择不重复写入');
+  agent.finish({ kind: 'completed' });
+  await second;
 });
 
 test('宿主已取消时即使 DSH 报 completed，结果也必须是 cancelled', async () => {
