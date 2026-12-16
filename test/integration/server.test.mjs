@@ -6,13 +6,13 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { mkdir, readdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, '..', '..');
 const serverPath = path.join(repoRoot, 'app', 'server.mjs');
 
-async function startServer(t, { mode = 'normal', port, dataDir: fixedDataDir = null }) {
+async function startServer(t, { mode = 'normal', port, dataDir: fixedDataDir = null, env = {} }) {
   const dataDir = fixedDataDir ?? (await mkdtemp(path.join(os.tmpdir(), 'claw-ui-')));
   const child = spawn(process.execPath, [serverPath], {
     cwd: repoRoot,
@@ -22,6 +22,7 @@ async function startServer(t, { mode = 'normal', port, dataDir: fixedDataDir = n
       CLAW_MOCK_MODE: mode,
       CLAW_UI_PORT: String(port),
       CLAW_UI_DATA: dataDir,
+      ...env,
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -98,6 +99,7 @@ test('工作台 API：建会话 → 发消息 → 事件落盘（含自发反馈
   assert.equal(state.appName, 'DSH Desktop Bot');
   assert.equal(state.mock, true);
   assert.ok(state.settings.selfFeedback.enabled, '自发反馈默认开启');
+  assert.equal(state.settings.petMode.enabled, true, '桌宠模式默认开启');
   assert.ok(state.settings.model, '启动时自动选定模型');
 
   const { conversation } = await getJson(base, '/api/conversations', {
@@ -196,11 +198,79 @@ test('工作台 API：设置持久化', async (t) => {
   });
   assert.equal(updated.settings.permission, 'never');
   assert.equal(updated.settings.theme, 'dark');
-  assert.equal(updated.settings.selfFeedback.enabled, false);
+  assert.equal(updated.settings.selfFeedback.enabled, true, '自发反馈固定开启，旧客户端关闭请求无效');
 
   const state = await getJson(base, '/api/state');
-  assert.equal(state.selfFeedback.enabled, false, '核心已同步自发反馈开关');
+  assert.equal(state.selfFeedback.enabled, true, '核心也始终开启自发反馈');
   assert.equal(state.settings.permission, 'never');
+});
+
+test('工作台 API：模型思考强度可配置并随轮次下发', async (t) => {
+  const dataDir = await mkdtemp(path.join(os.tmpdir(), 'claw-ui-reasoning-'));
+  const commandLog = path.join(dataDir, 'mock-commands.log');
+  const { base } = await startServer(t, {
+    port: 8818,
+    dataDir,
+    env: { MOCK_COMMAND_LOG: commandLog },
+  });
+  t.after(() => rm(dataDir, { recursive: true, force: true }));
+
+  const selected = { provider: 'mock', id: 'mock-1', reasoningEffort: 'low' };
+  const updated = await getJson(base, '/api/settings', {
+    method: 'PUT',
+    body: JSON.stringify({ model: selected }),
+  });
+  assert.deepEqual(updated.settings.model, selected);
+  assert.deepEqual((await getJson(base, '/api/state')).settings.model, selected);
+
+  const { conversation } = await getJson(base, '/api/conversations', {
+    method: 'POST',
+    body: JSON.stringify({ title: '思考强度' }),
+  });
+  await getJson(base, '/api/turn', {
+    method: 'POST',
+    body: JSON.stringify({ conversationId: conversation.id, text: '你好' }),
+  });
+  await waitFor(base, conversation.id, (event) => event.kind === 'turn.ended');
+
+  const commands = (await readFile(commandLog, 'utf8'))
+    .trim()
+    .split(/\r?\n/)
+    .map((line) => JSON.parse(line));
+  const execute = commands.find((command) => command.type === 'execute');
+  assert.deepEqual(execute.model, { provider: 'mock', id: 'mock-1' });
+  assert.equal(execute.reasoning_effort, 'low');
+});
+
+test('模型刷新接口：mock 下同步并返回最新模型目录', async (t) => {
+  const { base } = await startServer(t, { port: 8817 });
+  const result = await getJson(base, '/api/models/refresh', { method: 'POST', body: '{}' });
+  assert.ok(Array.isArray(result.providers) && result.providers.length > 0);
+  assert.equal(result.sync.mock, true);
+  assert.equal(result.sync.changed, false);
+  assert.equal(result.sync.restarted, false);
+  assert.ok(result.model && typeof result.model.provider === 'string');
+});
+
+test('工作台 API：模型选择按目录归一化，非法档位清洗、未知模型拒绝', async (t) => {
+  const { base } = await startServer(t, { port: 8819 });
+  const cleaned = await getJson(base, '/api/settings', {
+    method: 'PUT',
+    body: JSON.stringify({ model: { provider: 'mock', id: 'mock-1', reasoningEffort: 'ultra' } }),
+  });
+  assert.deepEqual(cleaned.settings.model, { provider: 'mock', id: 'mock-1' });
+
+  const bad = await fetch(`${base}/api/settings`, {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ model: { provider: 'mock', id: 'no-such-model' }, theme: 'light' }),
+  });
+  assert.equal(bad.status, 400);
+  assert.equal((await bad.json()).code, 'CLAW_UNKNOWN_MODEL');
+
+  const state = await getJson(base, '/api/state');
+  assert.deepEqual(state.settings.model, cleaned.settings.model);
+  assert.notEqual(state.settings.theme, 'light', '模型校验失败时不应部分应用同一请求');
 });
 
 test('工作台静态页面可加载', async (t) => {
@@ -220,6 +290,10 @@ test('工作台静态页面可加载', async (t) => {
   assert.doesNotMatch(html, /id="setup-self-feedback"/);
   assert.match(html, /id="setup-workspace"/);
   assert.match(html, /id="setup-theme-seg"/);
+  assert.match(html, /id="refresh-models"/);
+  assert.match(html, /id="pet-mode"/);
+  assert.doesNotMatch(html, /id="self-feedback"/);
+  assert.match(html, /avatar-group--inline/);
   assert.doesNotMatch(html, /\.dsh-desktop-bot-worker/);
   assert.doesNotMatch(html, /系统数据目录/);
   const bundle = await fetch(`${base}/bundle.js`);
@@ -242,7 +316,12 @@ test('设置跨服务重启持久化', async (t) => {
   const first = await startServer(t, { port: 8805, dataDir });
   await getJson(first.base, '/api/settings', {
     method: 'PUT',
-    body: JSON.stringify({ theme: 'dark', permission: 'never', selfFeedback: { enabled: false } }),
+    body: JSON.stringify({
+      theme: 'dark',
+      permission: 'never',
+      petMode: { enabled: false },
+      selfFeedback: { enabled: false },
+    }),
   });
   await new Promise((resolve) => {
     first.child.once('close', resolve);
@@ -253,7 +332,8 @@ test('设置跨服务重启持久化', async (t) => {
   const state = await getJson(second.base, '/api/state');
   assert.equal(state.settings.theme, 'dark');
   assert.equal(state.settings.permission, 'never');
-  assert.equal(state.selfFeedback.enabled, false);
+  assert.equal(state.settings.petMode.enabled, false, '桌宠模式开关跨重启持久化');
+  assert.equal(state.selfFeedback.enabled, true, '自发反馈关闭请求不持久化');
 });
 
 test('设置文件损坏时保留损坏备份并使用默认设置启动', async (t) => {
@@ -283,9 +363,13 @@ test('会话事件接口拒绝编码路径穿越', async (t) => {
   assert.doesNotMatch(await response.text(), /secret/);
 });
 
-test('关闭自发反馈后，新一轮不再带 after_turn', async (t) => {
+test('自发反馈始终开启：关闭请求不生效，新一轮仍带 after_turn', async (t) => {
   const { base } = await startServer(t, { port: 8806 });
-  await getJson(base, '/api/settings', { method: 'PUT', body: JSON.stringify({ selfFeedback: { enabled: false } }) });
+  const updated = await getJson(base, '/api/settings', {
+    method: 'PUT',
+    body: JSON.stringify({ selfFeedback: { enabled: false } }),
+  });
+  assert.equal(updated.settings.selfFeedback.enabled, true);
 
   const { conversation } = await getJson(base, '/api/conversations', {
     method: 'POST',
@@ -299,8 +383,8 @@ test('关闭自发反馈后，新一轮不再带 after_turn', async (t) => {
   const events = await waitFor(base, conversation.id, (event) => event.kind === 'turn.ended');
   const ended = events.find((event) => event.kind === 'turn.ended');
   assert.equal(ended.ok, true);
-  assert.equal(ended.afterTurn ?? null, null);
-  assert.equal(events.filter((event) => event.afterTurn === true).length, 0);
+  assert.equal(ended.afterTurn?.status, 'completed');
+  assert.ok(events.filter((event) => event.afterTurn === true).length > 0);
 });
 
 test('工作台 API：问答卡交互', async (t) => {
@@ -444,6 +528,35 @@ test('附件：校验类型与数量，无文字也能发送，HTML 附件不以
   assert.equal(html.status, 200);
   assert.equal(html.headers.get('content-type'), 'application/octet-stream');
   assert.equal(html.headers.get('x-content-type-options'), 'nosniff');
+});
+
+test('工作台 API：轮次发送被拒时清理已落盘附件', async (t) => {
+  const dataDir = await mkdtemp(path.join(os.tmpdir(), 'claw-ui-uploads-'));
+  const { base } = await startServer(t, { mode: 'slow', port: 8820, dataDir });
+  t.after(() => rm(dataDir, { recursive: true, force: true }));
+
+  const { conversation } = await getJson(base, '/api/conversations', {
+    method: 'POST',
+    body: JSON.stringify({ title: 'upload-cleanup' }),
+  });
+  await getJson(base, '/api/turn', {
+    method: 'POST',
+    body: JSON.stringify({ conversationId: conversation.id, text: '慢任务' }),
+  });
+  await waitFor(base, conversation.id, (event) => event.kind === 'turn.started');
+
+  const response = await fetch(`${base}/api/turn`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      conversationId: conversation.id,
+      text: '第二条',
+      attachments: [{ kind: 'file', name: 'orphan.txt', data: Buffer.from('orphan').toString('base64') }],
+    }),
+  });
+  assert.equal(response.status, 409);
+  assert.equal((await response.json()).code, 'CLAW_CONVERSATION_BUSY');
+  assert.deepEqual(await readdir(path.join(dataDir, 'uploads')), []);
 });
 
 test('工作台 API：记忆可读写，且 newEpisode 强制轮换', async (t) => {

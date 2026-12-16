@@ -1,4 +1,5 @@
 export { ClawCore, CORE_ERRORS } from './claw-core.js';
+export { PET_EYE_COLORS, PET_EYE_DEFAULT_COLOR, normalizePetEyes } from './avatar-eyes.js';
 export { RuntimeClient } from './client.js';
 export { ConversationStore } from './store.js';
 export { ClawMemoryStore, tokenize } from './memory-store.js';
@@ -12,6 +13,15 @@ export {
   shouldRotateEpisode,
 } from './context.js';
 export { buildTranscript, recentTurns, totalUsage } from './history.js';
+export { flattenModelProviders, normalizeModelSelection } from './model-catalog.js';
+export {
+  DSH_DESKTOP_PROFILE,
+  MODEL_SYNC_SOURCE_PROFILE,
+  ModelSyncError,
+  isModelProviderEntry,
+  mergeModelProviderPatches,
+  writeProfileAndReload,
+} from './model-sync.js';
 export { resolveLaunch, resolveDshCli, resolveDshCmd, DEFAULT_PROFILE, DEFAULT_INSTALL_ROOT } from './launch.js';
 export { installDshBotProfile, ProfileInstallError } from './profile-installer.js';
 export {

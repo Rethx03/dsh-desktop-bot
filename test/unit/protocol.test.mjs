@@ -57,6 +57,12 @@ test('buildExecute 只带显式提供的可选字段', () => {
   assert.deepEqual(command, { v: 1, type: 'execute', request_id: 'r', session_id: 's', cwd: 'C:\\w', prompt: 'p' });
   const withModel = buildExecute({ requestId: 'r', sessionId: 's', cwd: 'C:\\w', prompt: 'p', model: { provider: 'a', id: 'b' } });
   assert.deepEqual(withModel.model, { provider: 'a', id: 'b' });
+  const withEffort = buildExecute({
+    requestId: 'r', sessionId: 's', cwd: 'C:\\w', prompt: 'p',
+    model: { provider: 'a', id: 'b' }, reasoningEffort: 'high',
+  });
+  assert.equal(withEffort.reasoning_effort, 'high');
+  assert.equal('reasoning_effort' in command, false);
 });
 
 test('buildExecute 携带 expect_existing 布尔值', () => {

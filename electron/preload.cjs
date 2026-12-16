@@ -9,3 +9,25 @@ contextBridge.exposeInMainWorld('clawShell', {
   finishSetup: () => ipcRenderer.invoke('setup:finish'),
   openSetup: () => ipcRenderer.invoke('setup:reopen'),
 });
+
+contextBridge.exposeInMainWorld('clawPet', {
+  beginDrag: () => ipcRenderer.send('pet:drag-begin'),
+  endDrag: () => ipcRenderer.send('pet:drag-end'),
+  setInteractive: (interactive) => ipcRenderer.send('pet:set-interactive', Boolean(interactive)),
+  openMenu: () => ipcRenderer.send('pet:open-menu'),
+  openWorkspace: () => ipcRenderer.send('pet:open-workspace'),
+  openExternal: (url) => ipcRenderer.send('pet:open-external', url),
+  hideInput: () => ipcRenderer.send('pet:input-close'),
+  onVisibility: (callback) => {
+    ipcRenderer.on('pet:visibility', (_event, visible) => callback(Boolean(visible)));
+  },
+  onCursor: (callback) => {
+    ipcRenderer.on('pet:cursor', (_event, payload) => callback(payload));
+  },
+  onInputShown: (callback) => {
+    ipcRenderer.on('pet:input-shown', () => callback());
+  },
+  onInputClosing: (callback) => {
+    ipcRenderer.on('pet:input-closing', () => callback());
+  },
+});

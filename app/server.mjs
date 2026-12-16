@@ -10,10 +10,11 @@
  *   mock      true 时用 mock runtime（不调模型）
  *   mockMode  mock runtime 的行为（normal/approval/slow/crash…）
  *   dataDir   设置与事件存储目录
+ *   onSettingsChanged  设置保存后的回调（Electron 壳用它即时切换桌宠/托盘/快捷键）
  */
 import { createServer } from 'node:http';
 import { randomUUID } from 'node:crypto';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -23,16 +24,24 @@ import {
   ClawCore,
   ClawMemoryStore,
   ConversationStore,
+  MODEL_SYNC_SOURCE_PROFILE,
+  ModelSyncError,
   chooseProfileName,
   defaultDataDir,
   defaultWorkspace,
   detectDshInstallations,
+  flattenModelProviders,
   inspectDshInstall,
   inspectDshProfile,
   installDshBotProfile,
   isReservedProfileName,
+  mergeModelProviderPatches,
+  normalizePetEyes,
+  normalizeModelSelection,
+  profileDirPath,
   readDshProfiles,
   resolveLaunch,
+  writeProfileAndReload,
 } from '../src/core/index.js';
 import { backupCorruptFile, writeFileAtomic } from '../src/core/fs-utils.js';
 
@@ -47,7 +56,8 @@ const DEFAULT_SETTINGS = {
   permission: 'ask',
   model: null,
   selfFeedback: { enabled: true },
-  avatar: { shape: 'blob', color: 'blue' },
+  petMode: { enabled: true },
+  avatar: { shape: 'blob', color: 'blue', eyes: { mode: 'fill', color: '#ffffff' } },
   // agent 的工作目录和源码仓库分开：默认放用户目录，初始化时可改。
   workspace: defaultWorkspace(),
   dsh: { installRoot: '', profile: '' },
@@ -174,7 +184,13 @@ export async function startServer(options = {}) {
       return {
         ...DEFAULT_SETTINGS,
         ...saved,
-        selfFeedback: { ...DEFAULT_SETTINGS.selfFeedback, ...(saved.selfFeedback ?? {}) },
+        // 自发反馈固定开启：旧设置里的 enabled:false 也不再生效。
+        selfFeedback: { ...DEFAULT_SETTINGS.selfFeedback, ...(saved.selfFeedback ?? {}), enabled: true },
+        petMode: {
+          ...DEFAULT_SETTINGS.petMode,
+          ...(saved.petMode ?? {}),
+          enabled: saved.petMode?.enabled !== false,
+        },
         avatar: { ...DEFAULT_SETTINGS.avatar, ...(saved.avatar ?? {}) },
         dsh: { ...DEFAULT_SETTINGS.dsh, ...(saved.dsh ?? {}) },
         setup: { ...DEFAULT_SETTINGS.setup, ...(saved.setup ?? {}) },
@@ -191,7 +207,18 @@ export async function startServer(options = {}) {
     await writeFileAtomic(settingsPath, `${JSON.stringify(settings, null, 2)}\n`);
   }
 
+  function notifySettingsChanged() {
+    if (typeof options.onSettingsChanged !== 'function') return;
+    try {
+      options.onSettingsChanged();
+    } catch (error) {
+      console.error('[dsh-desktop-bot] settings change listener failed:', error);
+    }
+  }
+
   const settings = await loadSettings();
+  // 旧设置里没有眼睛这一项，或者存了非法值：统一收敛成能直接喂给引擎的形状。
+  settings.avatar = { ...settings.avatar, eyes: normalizePetEyes(settings.avatar?.eyes) };
   const normalizedWorkspace = normalizeWorkspaceInput(settings.workspace, { repoRoot, fallback: defaultWorkspace() });
   settings.workspace = normalizedWorkspace.workspace ?? defaultWorkspace();
 
@@ -206,6 +233,7 @@ export async function startServer(options = {}) {
   let setupRequired = !settings.setup?.completedAt && (forceSetup || (!mockMode && !skipSetup));
   let startupError = null;
   let profileInstalling = false;
+  let modelSyncBusy = false;
 
   let core = null;
   let coreKey = null;
@@ -280,32 +308,147 @@ export async function startServer(options = {}) {
     }
   }
 
-  function flattenProviders(providers) {
-    return (providers ?? []).flatMap((provider) =>
-      (provider.models ?? []).map((entry) => ({
-        provider: provider.provider,
-        name: entry.name ?? entry.id,
-        id: entry.id,
-      })));
-  }
-
-  /** 默认模型：用户选择的若还在目录里就保留，否则优先 deepseek-flash，再取第一个。 */
-  async function ensureModel({ requested = settings.model } = {}) {
+  /**
+   * 默认模型：用户选择的若还在目录里就保留，否则优先 deepseek-flash，再取第一个。
+   * 思考强度的清洗统一交给 normalizeModelSelection：非法档位清空，回到模型默认。
+   */
+  async function ensureModel({ requested = settings.model, providers = null } = {}) {
     if (!core) return { providers: [], all: [], model: settings.model };
-    let providers;
-    try {
-      providers = await core.listModels();
-    } catch {
-      return { providers: [], all: [], model: settings.model };
+    if (providers === null) {
+      try {
+        providers = await core.listModels();
+      } catch {
+        return { providers: [], all: [], model: settings.model };
+      }
     }
-    const all = flattenProviders(providers);
-    const matches = (candidate) => candidate
-      && all.find((entry) => entry.provider === candidate.provider && entry.id === candidate.id);
+    const all = flattenModelProviders(providers);
+    const normalized = normalizeModelSelection(requested, providers);
     const preferred = all.find((entry) => entry.provider === 'deepseek-account' && entry.id === 'deepseek-flash');
-    const chosen = matches(requested) ?? preferred ?? all[0] ?? null;
-    settings.model = chosen ? { provider: chosen.provider, id: chosen.id } : null;
+    const fallback = preferred ?? all[0] ?? null;
+    const chosen = normalized ?? (fallback ? normalizeModelSelection(fallback, providers) : null);
+    settings.model = chosen;
     await saveSettings();
     return { providers, all, model: settings.model };
+  }
+
+  function modelSyncBusyError(message = '当前有任务正在运行，请结束或停止后再刷新模型') {
+    return Object.assign(new Error(message), { status: 409, code: 'CLAW_MODEL_SYNC_BUSY' });
+  }
+
+  /**
+   * 从 DSH Desktop 的 desktop profile 同步模型提供商到 Bot 使用的 profile，
+   * 需要时重启 DSH runtime 使新配置生效，然后重新读取模型目录。
+   */
+  async function refreshModelsFromDesktop() {
+    if (mockMode) {
+      const modelResult = await ensureModel();
+      return {
+        providers: modelResult.providers,
+        model: modelResult.model,
+        sync: {
+          mock: true,
+          sourceProfile: MODEL_SYNC_SOURCE_PROFILE,
+          targetProfile: null,
+          sourceFound: false,
+          changed: false,
+          restarted: false,
+          modelEntries: 0,
+          providers: [],
+        },
+      };
+    }
+    if (profileInstalling) {
+      throw Object.assign(new Error('正在安装 Profile，请稍候再刷新模型'), { status: 409, code: 'CLAW_PROFILE_INSTALL_BUSY' });
+    }
+    if (modelSyncBusy) throw modelSyncBusyError('正在同步模型配置，请稍候…');
+    let maintenanceCore = null;
+    try {
+      modelSyncBusy = true;
+      maintenanceCore = core;
+      // 在读取/合并 profile 前就关掉新轮次入口；已通过 /api/turn 路由检查但尚未
+      // 调用 core.send 的请求会在这里被拦住，避免 closeCore() 时被连带掐掉。
+      maintenanceCore?.beginMaintenance();
+      const config = activeConfig ?? resolveRuntimeConfig();
+      const targetProfile = String(config.profile ?? '').trim();
+      if (!targetProfile || isReservedProfileName(targetProfile)) {
+        throw Object.assign(new Error('当前 DSH profile 不支持同步 DSH Desktop 的模型配置'), { status: 400, code: 'CLAW_MODEL_SYNC_PROFILE' });
+      }
+      if (core?.isBusy) throw modelSyncBusyError();
+
+      const targetPath = path.join(profileDirPath(targetProfile), 'cordis.patch.yml');
+      const sourcePath = path.join(profileDirPath(MODEL_SYNC_SOURCE_PROFILE), 'cordis.patch.yml');
+      let sourceFound = true;
+      let sourceText = '';
+      try {
+        sourceText = await readFile(sourcePath, 'utf8');
+      } catch (error) {
+        if (error?.code === 'ENOENT') sourceFound = false;
+        else throw error;
+      }
+      let targetExisted = true;
+      let targetText = '';
+      try {
+        targetText = await readFile(targetPath, 'utf8');
+      } catch (error) {
+        if (error?.code === 'ENOENT') targetExisted = false;
+        else throw error;
+      }
+
+      const merged = sourceFound
+        ? mergeModelProviderPatches(sourceText, targetText)
+        : { changed: false, text: targetText, modelEntries: 0, providers: [] };
+      const baseSync = {
+        mock: false,
+        sourceProfile: MODEL_SYNC_SOURCE_PROFILE,
+        targetProfile,
+        sourceFound,
+        changed: merged.changed,
+        restarted: false,
+        modelEntries: merged.modelEntries,
+        providers: merged.providers,
+      };
+
+      if (!merged.changed) {
+        const modelResult = await ensureModel();
+        return { providers: modelResult.providers, model: modelResult.model, sync: baseSync };
+      }
+
+      // 读文件期间可能刚有一轮开始；写配置和重启前再检查一次。
+      if (core?.isBusy) throw modelSyncBusyError();
+      const modelResult = await writeProfileAndReload({
+        targetPath,
+        targetExisted,
+        previousText: targetText,
+        nextText: merged.text,
+        writeFile: writeFileAtomic,
+        removeFile: (filePath) => rm(filePath, { force: true }),
+        applyRuntime: async () => {
+          await closeCore();
+          const instance = await ensureCore(config);
+          const providers = await instance.listModels();
+          return ensureModel({ requested: settings.model, providers });
+        },
+        restoreRuntime: async () => {
+          await closeCore();
+          await ensureCore(config);
+          await ensureModel();
+        },
+        onRollbackError: (rollbackError) => {
+          console.error('[dsh-desktop-bot] model sync rollback failed:', rollbackError);
+        },
+      });
+      return {
+        providers: modelResult.providers,
+        model: modelResult.model,
+        sync: { ...baseSync, restarted: true },
+      };
+    } finally {
+      try {
+        maintenanceCore?.endMaintenance();
+      } finally {
+        modelSyncBusy = false;
+      }
+    }
   }
 
   function configuredInstallRoot() {
@@ -498,22 +641,31 @@ export async function startServer(options = {}) {
         if (workspaceCheck.error) return json(res, 400, { error: workspaceCheck.error });
         const workspace = workspaceCheck.workspace;
 
-        const nextSelfFeedback = { ...settings.selfFeedback };
-        if (typeof body.selfFeedback === 'boolean') nextSelfFeedback.enabled = body.selfFeedback;
-        if (body.selfFeedback && typeof body.selfFeedback === 'object' && typeof body.selfFeedback.enabled === 'boolean') {
-          nextSelfFeedback.enabled = body.selfFeedback.enabled;
-        }
         if (body.theme === 'dark' || body.theme === 'light') settings.theme = body.theme;
         if (body.permission === 'ask' || body.permission === 'never') settings.permission = body.permission;
-        settings.selfFeedback = nextSelfFeedback;
+        // 自发反馈固定开启；旧客户端/旧引导页传来的 enabled:false 不再生效。
+        settings.selfFeedback = { ...settings.selfFeedback, enabled: true };
         settings.workspace = workspace;
         settings.dsh = { ...settings.dsh, installRoot: rootInfo.root, profile };
         await mkdir(workspace, { recursive: true });
 
+        const requestedEffort = typeof body.model?.reasoningEffort === 'string' && body.model.reasoningEffort !== ''
+          ? body.model.reasoningEffort
+          : '';
+        const previousEffort = settings.model
+          && body.model?.provider === settings.model.provider
+          && body.model?.id === settings.model.id
+          && typeof settings.model.reasoningEffort === 'string'
+          ? settings.model.reasoningEffort
+          : '';
         const requestedModel = body.model
           && typeof body.model.provider === 'string'
           && typeof body.model.id === 'string'
-          ? { provider: body.model.provider, id: body.model.id }
+          ? {
+              provider: body.model.provider,
+              id: body.model.id,
+              ...(requestedEffort || previousEffort ? { reasoningEffort: requestedEffort || previousEffort } : {}),
+            }
           : settings.model;
         try {
           const instance = await ensureCore({ installRoot: rootInfo.root, profile });
@@ -550,10 +702,30 @@ export async function startServer(options = {}) {
         return;
       }
       if ((setupRequired || !core) && pathname.startsWith('/api/')) {
+        if (modelSyncBusy) {
+          return json(res, 409, { error: '正在同步 DSH 模型配置，请稍候', code: 'CLAW_MODEL_SYNC_BUSY' });
+        }
         return json(res, 409, { error: '请先完成初始化配置', code: 'CLAW_SETUP_REQUIRED' });
       }
       if (pathname === '/api/models' && req.method === 'GET') {
         return json(res, 200, { providers: await core.listModels() });
+      }
+      if (pathname === '/api/models/refresh' && req.method === 'POST') {
+        await readBody(req);
+        try {
+          return json(res, 200, await refreshModelsFromDesktop());
+        } catch (error) {
+          const status = Number.isInteger(error?.status)
+            ? error.status
+            : error instanceof ModelSyncError
+              ? 400
+              : 500;
+          return json(res, status, {
+            error: error?.message ?? String(error),
+            ...(typeof error?.code === 'string' ? { code: error.code } : {}),
+            ...(typeof error?.rollbackOk === 'boolean' ? { rollbackOk: error.rollbackOk } : {}),
+          });
+        }
       }
       if (pathname === '/api/conversations' && req.method === 'GET') {
         return json(res, 200, { conversations: core.listConversations() });
@@ -674,6 +846,9 @@ export async function startServer(options = {}) {
         return;
       }
       if (pathname === '/api/turn' && req.method === 'POST') {
+        if (modelSyncBusy) {
+          return json(res, 409, { error: '正在同步 DSH 模型配置，请稍后再发送', code: 'CLAW_MODEL_SYNC_BUSY' });
+        }
         const body = await readBody(req);
         const text = typeof body.text === 'string' ? body.text : '';
         const conversation = core.getConversation(body.conversationId);
@@ -696,22 +871,43 @@ export async function startServer(options = {}) {
           }
           if (total > 20 * 1024 * 1024) return json(res, 413, { error: '附件总大小超过 20MB' });
         }
+        if (modelSyncBusy) {
+          return json(res, 409, { error: '正在同步 DSH 模型配置，请稍后再发送', code: 'CLAW_MODEL_SYNC_BUSY' });
+        }
         const storedAttachments = [];
-        for (const item of attachments ?? []) {
-          const bytes = Buffer.from(item.data, 'base64');
-          const file = `${randomUUID()}${uploadExtension(item)}`;
-          await writeFile(path.join(uploadsDir, file), bytes);
-          storedAttachments.push({ ...item, url: `/api/uploads/${file}`, size: bytes.length });
+        const writtenUploads = [];
+        const cleanupUploads = async () => {
+          await Promise.all(writtenUploads.map((filePath) => rm(filePath, { force: true }).catch(() => {})));
+        };
+        try {
+          for (const item of attachments ?? []) {
+            const bytes = Buffer.from(item.data, 'base64');
+            const file = `${randomUUID()}${uploadExtension(item)}`;
+            const filePath = path.join(uploadsDir, file);
+            await writeFile(filePath, bytes);
+            writtenUploads.push(filePath);
+            storedAttachments.push({ ...item, url: `/api/uploads/${file}`, size: bytes.length });
+          }
+        } catch (error) {
+          await cleanupUploads();
+          throw error;
+        }
+        // 附件落盘期间可能开始了模型配置同步；发送前再确认一次，避免请求落进正在重启的 core。
+        if (modelSyncBusy) {
+          await cleanupUploads();
+          return json(res, 409, { error: '正在同步 DSH 模型配置，请稍后再发送', code: 'CLAW_MODEL_SYNC_BUSY' });
         }
         try {
           const turn = core.send(conversation.id, text, {
             model: settings.model,
+            reasoningEffort: settings.model?.reasoningEffort ?? null,
             approvalPolicy: settings.permission,
             attachments: storedAttachments.length > 0 ? storedAttachments : null,
             newEpisode: body.newEpisode === true,
           });
           return json(res, 202, { turnId: turn.turnId });
         } catch (error) {
+          await cleanupUploads();
           return json(res, 409, { error: error.message, code: error.code });
         }
       }
@@ -732,15 +928,37 @@ export async function startServer(options = {}) {
       }
       if (pathname === '/api/settings' && req.method === 'PUT') {
         const patch = await readBody(req);
+        let nextModel = null;
+        if (patch.model && typeof patch.model.provider === 'string' && typeof patch.model.id === 'string') {
+          let providers;
+          try {
+            providers = await core.listModels();
+          } catch (error) {
+            return json(res, 502, {
+              error: `读取模型目录失败：${error?.message ?? error}`,
+              code: 'CLAW_MODELS_UNAVAILABLE',
+            });
+          }
+          nextModel = normalizeModelSelection(patch.model, providers);
+          if (!nextModel) {
+            return json(res, 400, { error: '所选模型不在当前 DSH 模型目录中', code: 'CLAW_UNKNOWN_MODEL' });
+          }
+        }
         if (patch.theme === 'light' || patch.theme === 'dark') settings.theme = patch.theme;
         if (typeof patch.language === 'string') settings.language = patch.language;
         if (patch.permission === 'ask' || patch.permission === 'never') settings.permission = patch.permission;
-        if (patch.model && typeof patch.model.provider === 'string' && typeof patch.model.id === 'string') {
-          settings.model = { provider: patch.model.provider, id: patch.model.id };
+        if (patch.petMode && typeof patch.petMode.enabled === 'boolean') {
+          settings.petMode = { ...settings.petMode, enabled: patch.petMode.enabled };
         }
-        // 形象是「形状 + 颜色」两个字段一起存；旧设置里的 preset 由界面按预设还原
+        if (nextModel) settings.model = nextModel;
+        // 形象是「形状 + 颜色 + 眼睛」一起存；旧设置里的 preset 由界面按预设还原
         if (patch.avatar && typeof patch.avatar.shape === 'string' && typeof patch.avatar.color === 'string') {
-          settings.avatar = { shape: patch.avatar.shape, color: patch.avatar.color };
+          settings.avatar = {
+            shape: patch.avatar.shape,
+            color: patch.avatar.color,
+            // 没带眼睛的请求（老界面）保持原样，不把用户选过的眼睛冲掉。
+            eyes: patch.avatar.eyes === undefined ? settings.avatar.eyes : normalizePetEyes(patch.avatar.eyes),
+          };
         }
         if (typeof patch.workspace === 'string') {
           const check = normalizeWorkspaceInput(patch.workspace, { repoRoot });
@@ -750,11 +968,14 @@ export async function startServer(options = {}) {
         }
         if (patch.selfFeedback) {
           settings.selfFeedback = core.setSelfFeedback({
-            enabled: patch.selfFeedback.enabled,
+            enabled: true,
             prompt: patch.selfFeedback.prompt,
           });
         }
+        // 自发反馈固定开启：无论旧设置或请求如何，都不允许关闭。
+        settings.selfFeedback = { ...settings.selfFeedback, enabled: true };
         await saveSettings();
+        notifySettingsChanged();
         return json(res, 200, { settings });
       }
 

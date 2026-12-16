@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>DSH Desktop Bot</title>
+<link rel="stylesheet" href="./bundle-pet.css" />
+</head>
+<body>
+<div class="pet-root" id="pet-root" data-theme="dark">
+  <div class="pet-toast" id="pet-toast" role="status" aria-live="polite" hidden></div>
+  <div class="reply-stack" id="reply-stack" hidden>
+    <div class="reply-slot" id="reply-slot" hidden></div>
+    <div class="pet-answer" id="pet-answer" hidden>
+      <div class="pet-answer-row">
+        <span class="pet-answer-dot" aria-hidden="true"></span>
+        <span class="pet-answer-text" id="pet-answer-text"></span>
+      </div>
+      <div class="pet-answer-foot" id="pet-answer-foot" hidden>
+        <button type="button" class="pet-answer-link" id="pet-answer-link" hidden>在工作台查看</button>
+        <button type="button" class="pet-answer-chev" id="pet-answer-chev" aria-label="展开或收起全文" aria-expanded="false"></button>
+      </div>
+    </div>
+    <div class="pet-typing" id="pet-typing" aria-label="Bot 正在处理" hidden>
+      <i></i><i></i><i></i>
+    </div>
+  </div>
+  <div class="pet-unit" id="pet-unit">
+    <div class="pet-stage" id="pet-stage" tabindex="0" role="button" aria-label="DSH Desktop Bot 桌宠：单击戳一下，拖动移动位置">
+      <span class="pet-aura" aria-hidden="true"></span>
+      <span class="pet-shadow" aria-hidden="true"></span>
+      <div class="pet-avatar" id="avatar"></div>
+    </div>
+    <div class="file-tray" id="file-tray" hidden>
+      <button class="file-stack" id="file-stack" type="button" aria-label="待命文件" aria-haspopup="dialog" aria-expanded="false"></button>
+      <div class="file-popover" id="file-popover" role="dialog" aria-label="待命文件列表">
+        <ul class="file-list" id="file-list"></ul>
+      </div>
+    </div>
+  </div>
+</div>
+<script type="module" src="./bundle-pet.js"></script>
+</body>
+</html>

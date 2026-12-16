@@ -320,6 +320,22 @@ export class StdioServer {
       resumed = resolved.resumed;
       this.activeAgent = agent;
 
+      // 已经活着的 DSH agent 不会重新读取 agentOptions；把本轮要求的模型/思考强度
+      // 作为显式选择写入，确保设置页改动从下一轮立即生效（会话日志也会记录该选择）。
+      if (command.model && agent.model?.select) {
+        const desired = {
+          provider: command.model.provider,
+          model: command.model.id,
+          ...(command.reasoning_effort ? { reasoningEffort: String(command.reasoning_effort) } : {}),
+        };
+        const current = agent.model.current?.();
+        const same = current
+          && current.provider === desired.provider
+          && current.model === desired.model
+          && (current.reasoningEffort ?? null) === (desired.reasoningEffort ?? null);
+        if (!same) agent.model.select(desired);
+      }
+
       await agent.whenIdle();
       if (this.bridge) {
         const policy = command.approval_policy === 'ask' ? 'ask' : 'never';

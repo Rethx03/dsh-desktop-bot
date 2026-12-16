@@ -275,6 +275,21 @@
                   <span class="row-label">颜色</span>
                   <div class="color-grid" id="color-grid" role="radiogroup" aria-label="颜色"></div>
                 </div>
+                <div class="avatar-group avatar-group--inline">
+                  <span class="row-label">眼睛</span>
+                  <div class="seg" role="radiogroup" aria-label="眼睛" id="eye-seg">
+                    <button type="button" class="seg-item" role="radio" aria-checked="true" data-eye-mode="fill">填充</button>
+                    <button type="button" class="seg-item" role="radio" aria-checked="false" data-eye-mode="cutout">镂空</button>
+                  </div>
+                </div>
+                <div class="avatar-group avatar-group--inline" id="eye-color-group">
+                  <span class="row-label">眼睛颜色</span>
+                  <div class="color-grid" id="eye-color-grid" role="radiogroup" aria-label="眼睛颜色">
+                    <label class="color-custom" id="eye-color-custom" title="自定义颜色">
+                      <input type="color" id="eye-color-custom-input" aria-label="自定义眼睛颜色" value="#ffffff" />
+                    </label>
+                  </div>
+                </div>
               </div>
             </div>
           </div>
@@ -294,11 +309,11 @@
             </div>
             <div class="row">
               <div class="row-text">
-                <span class="row-label">自发反馈</span>
-                <p class="row-hint">回复结束后做一个小动作</p>
+                <span class="row-label">桌宠模式</span>
+                <p class="row-hint">开启后关闭工作台进入桌宠模式，并启用全局输入与托盘；关闭后关闭工作台直接退出应用</p>
               </div>
               <div class="row-control">
-                <button class="switch" id="self-feedback" type="button" role="switch" aria-checked="true"><span class="switch-knob"></span></button>
+                <button class="switch" id="pet-mode" type="button" role="switch" aria-checked="true"><span class="switch-knob"></span></button>
               </div>
             </div>
           </div>
@@ -315,12 +330,16 @@
               <div class="row-control"><span class="row-value" id="account-status">已登录</span></div>
             </div>
             <div class="row">
-              <div class="row-text"><span class="row-label">模型</span></div>
+              <div class="row-text">
+                <span class="row-label">模型</span>
+                <p class="row-hint">从 DSH Desktop 同步模型提供商，支持配置思考强度</p>
+              </div>
               <div class="row-control">
-                <button class="select" id="model-select" type="button" role="combobox" aria-haspopup="listbox" aria-expanded="false" aria-controls="model-menu" aria-label="模型" disabled>
+                <button class="select select--model" id="model-select" type="button" role="combobox" aria-haspopup="listbox" aria-expanded="false" aria-controls="model-menu" aria-label="模型" disabled>
                   <span class="select-value">加载中…</span>
                   <svg class="select-chev" width="10" height="10" viewBox="0 0 12 12" aria-hidden="true"><path d="M3.25 4.75 6 7.5l2.75-2.75" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
                 </button>
+                <button class="btn btn--secondary btn--compact" id="refresh-models" type="button" title="同步 DSH Desktop 的模型提供商并刷新模型目录">刷新</button>
               </div>
             </div>
             <div class="row">
