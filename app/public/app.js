@@ -39,6 +39,7 @@ let eventsDown = false;
 let settingsTimer = null;
 let modelCatalog = null; // null = 还没读过目录
 let modelCatalogError = '';
+let updateState = null;
 /** 设置里的模型下拉；引导页的默认模型下拉另有一个实例。 */
 let modelDropdown = null;
 let setupDropdown = null;
@@ -661,9 +662,17 @@ function wireShell() {
   const controls = $('window-controls');
   if (!window.clawShell) {
     controls.hidden = true;
+    $('update-row').hidden = true;
     return;
   }
   controls.hidden = false;
+  window.clawShell.onUpdateState?.((next) => renderUpdateState(next));
+  window.clawShell.onOpenSettings?.((pane) => {
+    if (!state || state.setup?.required) return;
+    const target = pane || 'about';
+    if ($('settings-modal').hidden) openSettings(target);
+    else activatePane(target);
+  });
   for (const button of controls.querySelectorAll('[data-win]')) {
     button.addEventListener('click', () => {
       const action = button.dataset.win;
@@ -672,6 +681,7 @@ function wireShell() {
       if (action === 'close') window.clawShell.close();
     });
   }
+  void refreshUpdateState();
 }
 
 /* ---------------- 会话 ---------------- */
@@ -1462,6 +1472,7 @@ function activatePane(name) {
   for (const pane of document.querySelectorAll('.settings-content .pane')) {
     pane.hidden = pane.dataset.pane !== name;
   }
+  if (name === 'about') void refreshUpdateState();
 }
 
 function applyTheme(theme) {
@@ -1544,6 +1555,7 @@ function wireSettings() {
       await api('/api/settings', { method: 'PUT', body: JSON.stringify({ theme }) });
     });
   }
+  $('update-action').addEventListener('click', () => void handleUpdateAction());
   $('pet-mode').addEventListener('click', async () => {
     const button = $('pet-mode');
     const next = button.getAttribute('aria-checked') !== 'true';
@@ -1647,6 +1659,139 @@ function syncSettingsControls() {
   $('about-data-dir').title = state.setup?.dataDir ?? '';
   // 账号凭据归 DSH 管：能读到模型目录就是已登录，读不到就是没配好。
   $('account-status').textContent = state.mock ? '模拟运行时' : state.settings.model ? '已登录' : '未配置';
+}
+
+/* ---------------- 自动更新 ---------------- */
+
+function renderUpdateState(next) {
+  updateState = next ?? null;
+  const row = $('update-row');
+  const status = $('update-status');
+  const action = $('update-action');
+  if (!row || !status || !action) return;
+  if (!window.clawShell?.getUpdateState) {
+    row.hidden = true;
+    return;
+  }
+  row.hidden = false;
+  const current = updateState;
+  if (!current) {
+    status.textContent = '更新模块不可用';
+    status.title = '';
+    action.textContent = '检查更新';
+    action.disabled = true;
+    return;
+  }
+
+  let text = '未检查';
+  let label = '检查更新';
+  let disabled = false;
+  switch (current.status) {
+    case 'disabled':
+      text = current.packaged === false ? '开发模式不检查更新' : '更新已禁用';
+      disabled = true;
+      break;
+    case 'idle':
+      text = '未检查';
+      break;
+    case 'checking':
+      text = '正在检查…';
+      label = '检查中…';
+      disabled = true;
+      break;
+    case 'available':
+      text = current.version ? `发现新版本 v${current.version}` : '发现新版本';
+      label = '下载中…';
+      disabled = true;
+      break;
+    case 'downloading':
+      text = current.percent == null ? '正在下载…' : `正在下载 ${current.percent}%`;
+      label = '下载中…';
+      disabled = true;
+      break;
+    case 'downloaded':
+      text = current.version ? `v${current.version} 已就绪` : '更新已就绪';
+      label = '重启安装';
+      break;
+    case 'not-available':
+      text = '已是最新版本';
+      label = '重新检查';
+      break;
+    case 'error':
+      text = '检查更新失败';
+      label = '重试';
+      break;
+    case 'installing':
+      text = '正在重启安装…';
+      label = '安装中…';
+      disabled = true;
+      break;
+    default:
+      break;
+  }
+  status.textContent = text;
+  status.title = current.status === 'error' ? (current.error ?? '') : '';
+  action.textContent = label;
+  action.disabled = disabled;
+}
+
+async function refreshUpdateState() {
+  if (!window.clawShell?.getUpdateState) {
+    renderUpdateState(null);
+    return null;
+  }
+  try {
+    const next = await window.clawShell.getUpdateState();
+    renderUpdateState(next);
+    return next;
+  } catch (error) {
+    renderUpdateState({ status: 'error', error: error.message, packaged: true });
+    return null;
+  }
+}
+
+async function handleUpdateAction() {
+  if (!window.clawShell?.checkForUpdates || !window.clawShell?.installUpdate) return;
+  if (updateState?.status === 'downloaded') {
+    const message = activeTurn
+      ? '当前有一轮对话正在运行，重启安装会中断它。确定现在重启并安装更新吗？'
+      : '现在重启应用并安装更新吗？';
+    if (!window.confirm(message)) return;
+    updateState = { ...updateState, status: 'installing', error: null };
+    renderUpdateState(updateState);
+    let result;
+    try {
+      result = await window.clawShell.installUpdate();
+    } catch (error) {
+      result = { ok: false, error: error.message };
+    }
+    if (!result?.ok) {
+      notify(`安装更新失败：${result?.error ?? '未知错误'}`, { tone: 'fail' });
+      await refreshUpdateState();
+    }
+    return;
+  }
+  if (updateState?.status === 'checking' || updateState?.status === 'downloading' || updateState?.status === 'installing' || updateState?.status === 'available') return;
+
+  updateState = { ...(updateState ?? {}), status: 'checking', error: null, version: null, percent: null };
+  renderUpdateState(updateState);
+  let result;
+  try {
+    result = await window.clawShell.checkForUpdates();
+  } catch (error) {
+    notify(`检查更新失败：${error.message}`, { tone: 'fail' });
+    await refreshUpdateState();
+    return;
+  }
+  const latest = await refreshUpdateState();
+  const outcome = result ?? latest;
+  if (!outcome) {
+    notify('当前环境不支持自动更新', { tone: 'warn' });
+  } else if (outcome.status === 'error') {
+    notify(`检查更新失败：${outcome.error ?? '未知错误'}`, { tone: 'fail' });
+  } else if (outcome.status === 'not-available') {
+    notify('当前已是最新版本');
+  }
 }
 
 /* ---------------- 输入框（contenteditable，文件标签可嵌在文字中） ---------------- */

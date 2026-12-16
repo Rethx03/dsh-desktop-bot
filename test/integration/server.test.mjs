@@ -294,6 +294,9 @@ test('工作台静态页面可加载', async (t) => {
   assert.match(html, /id="pet-mode"/);
   assert.doesNotMatch(html, /id="self-feedback"/);
   assert.match(html, /avatar-group--inline/);
+  assert.match(html, /id="update-row"/);
+  assert.match(html, /id="update-status"/);
+  assert.match(html, /id="update-action"/);
   assert.doesNotMatch(html, /\.dsh-desktop-bot-worker/);
   assert.doesNotMatch(html, /系统数据目录/);
   const bundle = await fetch(`${base}/bundle.js`);

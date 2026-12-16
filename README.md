@@ -7,10 +7,10 @@
     真正的「执行」——工具、沙箱、模型、凭据——全部交给 DeepSeek Harness（DSH）。
   </p>
   <p>
-    <img src="https://img.shields.io/badge/version-0.1.4-10a37f?style=flat-square" alt="version 0.1.4" />
+    <img src="https://img.shields.io/badge/version-0.1.5-10a37f?style=flat-square" alt="version 0.1.5" />
     <img src="https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-4b5563?style=flat-square" alt="Windows 10/11 x64" />
     <img src="https://img.shields.io/badge/node-%3E%3D22-4b5563?style=flat-square" alt="Node.js >= 22" />
-    <img src="https://img.shields.io/badge/tests-244%20passing-10a37f?style=flat-square" alt="244 tests passing" />
+    <img src="https://img.shields.io/badge/tests-251%20passing-10a37f?style=flat-square" alt="251 tests passing" />
   </p>
 </div>
 
@@ -55,6 +55,7 @@ DSH Desktop Bot 把 DSH 当执行引擎：Bot 核心（`src/core`）通过一条
 | Episode 轮转 | 任务边界后懒切换到新 DSH session，带上状态、episode 摘要与记忆交接 |
 | 崩溃恢复与回放 | runtime 死亡后自动重启并用同一 `session_id` 冷恢复；事件落盘，重开即可渲染 |
 | 模型目录与同步 | `listModels()` 返回 provider → model；设置 → 连接 → 模型的「刷新」会把 DSH Desktop（`desktop` profile）里的模型提供商同步到 Bot 使用的 profile，再重读模型目录；支持思考强度的模型在下拉中提供二级列表，可选择档位并随模型保存 |
+| 自动更新 | 安装版启动时通过 `electron-updater` 检查 GitHub Releases 并后台下载；`设置 → 关于` 显示检查/下载进度与「重启安装」，退出应用时也会自动安装已下载的更新。便携版与开发版不走自动更新 |
 | 权限两档 | 每次确认 / 自动执行（语义见「已知边界与限制」） |
 | 深浅主题 | 初始化与设置中切换 |
 | 形象与眼睛 | 设置 → 形象可切换形状、颜色与眼睛外观（镂空或填充色）；未保存过眼睛设置的旧配置升级后默认白色填充（Blobmark 原始默认是镂空） |
@@ -65,7 +66,7 @@ DSH Desktop Bot 把 DSH 当执行引擎：Bot 核心（`src/core`）通过一条
 
 ![初始化窗口](docs/imgs/ui-setup-wizard-v0.2.png)
 
-**设置 → 连接**：模型下拉与引导页的默认模型下拉是同一个组件（分组、键盘导航、ARIA 一致）；设置里带思考强度的模型会显示右箭头，点开后二级列表列出 Off / Low / High / Max 等档位，模型有默认档位时高亮并标「默认」，没有默认档位时额外提供「默认」项。选中的模型与思考强度一起保存，并在之后每一轮（包括当前会话）生效；未显式选择时按模型默认档位执行。模型旁「刷新」会先读取 DSH Desktop 的 `desktop` profile，把其中的模型提供商（如 `llm-pi-ai` 里的第三方提供商）同步到 Bot 当前的 DSH profile；Bot profile 中其它条目、注释和标签保持原样。配置有变化时重启 DSH runtime 再重读模型目录，API Key 继续使用 DSH 的全局凭据。引导页仍只选模型默认值，思考强度在设置页配置。截图为 mock 模式。设置共五页：形象 / 常规 / 连接 / 权限 / 关于；系统数据目录在「关于」页可见。
+**设置 → 连接**：模型下拉与引导页的默认模型下拉是同一个组件（分组、键盘导航、ARIA 一致）；设置里带思考强度的模型会显示右箭头，点开后二级列表列出 Off / Low / High / Max 等档位，模型有默认档位时高亮并标「默认」，没有默认档位时额外提供「默认」项。选中的模型与思考强度一起保存，并在之后每一轮（包括当前会话）生效；未显式选择时按模型默认档位执行。模型旁「刷新」会先读取 DSH Desktop 的 `desktop` profile，把其中的模型提供商（如 `llm-pi-ai` 里的第三方提供商）同步到 Bot 当前的 DSH profile；Bot profile 中其它条目、注释和标签保持原样。配置有变化时重启 DSH runtime 再重读模型目录，API Key 继续使用 DSH 的全局凭据。引导页仍只选模型默认值，思考强度在设置页配置。截图为 mock 模式。设置共五页：形象 / 常规 / 连接 / 权限 / 关于；系统数据目录和版本更新在「关于」页。
 
 ![设置-连接](docs/imgs/ui-settings-connection-v0.2.png)
 
@@ -79,7 +80,18 @@ DSH Desktop Bot 把 DSH 当执行引擎：Bot 核心（`src/core`）通过一条
 
 ## 快速启动
 
-### 1. 便携版（推荐）
+### 1. 安装版（推荐）
+
+前置：Windows 10/11 x64；已安装完整的 DeepSeek Harness（当前在 0.3.0-rc.2 上验证）并已登录。
+
+1. 下载 `DSH-Desktop-Bot-Setup-<version>-x64.exe` 并运行。安装向导默认按当前用户安装到 `%LOCALAPPDATA%\Programs\DSH Desktop Bot`（不需要管理员权限），也可以选择为所有用户安装或修改安装目录。
+2. 安装完成后启动 `DSH Desktop Bot`，会先打开独立的初始化窗口；按引导确认 DSH、配置 profile 和工作区。
+3. 安装版启动时会自动检查 GitHub Releases 上的新版本并在后台下载；`设置 → 关于 → 版本更新` 可以看到进度、手动检查或「重启安装」。已下载的更新也会在退出应用时自动安装。便携版和开发版不走自动更新。
+4. 本仓库为 public，自动更新会直接读取 GitHub Releases，无需额外配置；若使用 private fork 或内部镜像，仍可提供只读的 `GH_TOKEN` / `GITHUB_TOKEN`，或通过 `CLAW_UPDATE_URL` 指向可访问的 generic 更新源。
+
+安装/升级会保留 `%APPDATA%\DSH Desktop Bot\data` 和 DSH profile；卸载默认不删除用户数据与 DSH profile，但 profile 里的 runtime 指向被移除的安装目录，需要重新安装或重新运行初始化。详细说明见 [docs/RELEASE.md](docs/RELEASE.md)。
+
+### 2. 便携版
 
 前置：Windows 10/11 x64；已安装完整的 DeepSeek Harness（当前在 0.3.0-rc.2 上验证）并已登录。
 
@@ -90,13 +102,13 @@ DSH Desktop Bot 把 DSH 当执行引擎：Bot 核心（`src/core`）通过一条
 
 手动安装 profile 的脚本用法、移动目录后的处理和注意事项见 [docs/RELEASE.md](docs/RELEASE.md)。
 
-### 2. 从源码运行
+### 3. 从源码运行
 
 前置：Node.js ≥ 22；真实链路需要本机已装 DSH 并登录。
 
 ```powershell
-npm ci                 # 安装依赖（electron、esbuild 与 vendor 包）
-npm run ui:build       # 打包 UI：app/public/bundle.js + bundle.css
+npm ci                 # 安装依赖（electron、electron-builder、esbuild 与 vendor 包）
+npm run ui:build       # 打包 UI：app/public/bundle.js、bundle-pet.js、bundle-pet-input.js 与 CSS
 npm run ui:electron    # 启动桌面壳；首次运行进入初始化窗口
 ```
 
@@ -116,10 +128,10 @@ $env:CLAW_MOCK = '1'; $env:CLAW_UI_DATA = '.tmp/ui-demo-data'
 npm run ui:start       # 浏览器打开 http://127.0.0.1:8787
 ```
 
-### 3. 测试
+### 4. 测试
 
 ```powershell
-npm test               # 244 项：单元 + 集成（mock runtime + runtime/ 契约单测）
+npm test               # 251 项：单元 + 集成（mock runtime + runtime/ 契约单测）
 npm run test:unit      # 只跑单元测试
 npm run e2e:core       # 真实模型：走 ClawCore 门面的两轮对话
 npm run e2e:approval   # 真实模型：审批链路（--decision allow|allow_session|deny）
@@ -159,8 +171,10 @@ src/core/         client（传输层）/ store（产品态 + episode）/ memory-
 src/ui/           纯 UI 逻辑：事件→消息折叠、工具名展示表、模型选项整形、桌宠摘要与待命文件选择
 runtime/          DSH profile bundle：热进程 JSONL 服务端
 app/              工作台与桌宠：本地服务（API + SSE）+ 工作台 / 桌宠 / 全局输入页面
-electron/         桌面壳：无边框窗口、独立初始化窗口、桌宠窗口 / 全局快捷键 / 全局输入、本地服务装配
-scripts/          安装 profile、三条真实链路 e2e、演示数据、Windows 打包
+electron/         桌面壳：无边框窗口、独立初始化窗口、桌宠窗口 / 全局快捷键 / 全局输入、本地服务装配、update-controller（自动更新状态机）
+scripts/          安装 profile、三条真实链路 e2e、演示数据、NSIS 安装包与便携版打包
+electron-builder.yml  Windows NSIS 安装包、自动更新元数据与 GitHub 发布配置
+.github/          tag 触发的 Release workflow（构建 Setup + 便携版并发布）
 test/             单元测试（协议/存储）+ 集成测试（client、core × mock runtime）
 vendor/           离线依赖包：blobmark、claw-messages
 ```
@@ -234,34 +248,46 @@ UI 只订阅 Claw 事件词表；核心额外产出 `turn.started`、`turn.ended
 | `CLAW_CAPTURE` / `CLAW_CAPTURE_JS` / `CLAW_CAPTURE_DELAY` | 截图工具：输出路径、执行脚本、截图前等待 |
 | `CLAW_URL_SUFFIX` | 追加到窗口 URL 的查询串（例如 `?settings&pane=connection`） |
 
-## 发布（Windows 便携版）
+## 发布（Windows 安装版 + 便携版）
 
-先安装完整开发依赖（含 `electron` 与 `@electron/packager`），在仓库根目录执行：
+先安装完整开发依赖（含 `electron`、`electron-builder` 与 `@electron/packager`），在仓库根目录执行：
 
 ```powershell
-npm run package:win
+npm run package:win        # NSIS 安装版 + latest.yml / blockmap + SHA-256
+npm run package:portable   # 便携版目录 + zip + SHA-256
+npm run package:win:all    # 两者都构建
 ```
 
-脚本会先构建 UI，再打包 Windows x64 便携版，并在 `release/` 写出：
+**安装版**由 [electron-builder.yml](electron-builder.yml) 配置：NSIS 辅助安装向导，默认按用户安装（无需管理员权限，可选所有用户或修改安装目录）、开始菜单与桌面快捷方式、卸载项，关闭 asar 以保留包内 `runtime/` 的普通文件路径。`package:win` 会先构建 UI，在 `.tmp/win-setup/` 生成 NSIS 安装包、`.blockmap` 与 `latest.yml`，校验版本/文件名并生成 SHA-256，再把发布资产复制到 `release/`：
 
-- `DSH Desktop Bot-win32-x64/`：可直接运行的目录（`DSH Desktop Bot.exe` 在顶层）；
-- `DSH-Desktop-Bot-<version>-win32-x64.zip`：发布资产；
-- `DSH-Desktop-Bot-<version>-win32-x64.zip.sha256`：SHA-256 校验文件。
+- `DSH-Desktop-Bot-Setup-<version>-x64.exe`
+- `DSH-Desktop-Bot-Setup-<version>-x64.exe.blockmap`
+- `DSH-Desktop-Bot-Setup-<version>-x64.exe.sha256`
+- `latest.yml`
 
-发布包关闭了 asar（DSH profile 需要从普通文件路径加载包内 `runtime/`）。首次使用时在引导页点「一键配置运行环境」，或手动运行包内 `resources/app/scripts/install-profile.mjs`。压缩包顶层附带一份 `README-RELEASE.md`；详细步骤见 [docs/RELEASE.md](docs/RELEASE.md)。
+**便携版**仍由 `scripts/package-portable.mjs` 生成 `DSH Desktop Bot-win32-x64/`、`DSH-Desktop-Bot-<version>-win32-x64.zip` 与 `.sha256`。两种包都关闭 asar，首次启动的引导页负责配置 DSH profile；安装/升级保留 `%APPDATA%\DSH Desktop Bot\data` 与 DSH profile，端口行为见 [docs/RELEASE.md](docs/RELEASE.md)。
+
+### 自动更新
+
+- 安装版内置 [electron-updater](https://www.electron.build/auto-update)：[electron/update-controller.cjs](electron/update-controller.cjs) 在启动时检查 GitHub Releases、自动下载并汇总状态；`设置 → 关于 → 版本更新` 可查看进度、手动检查或「重启安装」，已下载的更新也会在退出应用时自动安装。
+- [electron-builder.yml](electron-builder.yml) 的 `publish` 指向公开仓库 `Rethx03/dsh-desktop-bot`；安装版直接读取 GitHub Releases，无需 token。若部署 private fork 或内部镜像，可提供只读 `GH_TOKEN` / `GITHUB_TOKEN`，或用 `CLAW_UPDATE_URL` 指向 generic 更新源（目录内提供 `latest.yml`、Setup 与 `.blockmap`）；`CLAW_DISABLE_UPDATE=1` 可临时关闭检查。
+- 自动更新只适用于安装版；便携版与源码开发版不参与。
+- [.github/workflows/release.yml](.github/workflows/release.yml) 在推送 `v*` tag 时校验 tag 与 `package.json` 版本一致、跑测试、构建 Setup 与便携版，先创建 draft Release、上传全部资产后再发布。先把 `package.json` 版本与 tag 对齐（如 `v0.1.5`）。
+- workflow 支持通过 `CSC_LINK` / `CSC_KEY_PASSWORD` secrets 给 exe 与 Setup 做 Authenticode 签名；未配置时生成未签名包，SmartScreen 可能提示，且更新签名校验会因没有 publisherName 而跳过。正式发布建议配置证书。
+- 安装版升级使用同一个安装目录，profile 里的 runtime 指向保持不变；卸载会移除程序文件但保留用户数据与 DSH profile，profile runtime 需要重新安装或重新初始化修复。完整使用说明见 [docs/RELEASE.md](docs/RELEASE.md)。
 
 ## 测试与验证
 
 | 层 | 命令 | 说明 |
 | --- | --- | --- |
-| 单元 + 集成 | `npm test` | 244 项，不花钱、不碰真实用户目录；集成跑在 mock runtime 上，`runtime/` 的命令路由、取消与 resume 契约另有单测 |
+| 单元 + 集成 | `npm test` | 251 项，不花钱、不碰真实用户目录；集成跑在 mock runtime 上，`runtime/` 的命令路由、取消与 resume 契约另有单测 |
 | 核心 e2e | `npm run e2e:core` | 真实模型，走 UI 会用的 `ClawCore` 门面 |
 | 审批 e2e | `npm run e2e:approval` | 真实模型，验证审批帧到宿主、决策能回传 |
 | 传输层 e2e | `npm run e2e` | 真实模型，新会话 + 续接各一轮 |
 
 - 通过 `package.json` 的测试脚本运行时，`test/support/isolated-env.mjs` 会把 `HOME` / `USERPROFILE` / `APPDATA` / `LOCALAPPDATA` / `TEMP` / `DSH_HOME` 指向仓库外同级的 `.tmp/test-isolated-*`，并清掉继承的 `CLAW_*` 配置。直接运行 `node --test` 不会加载这层隔离，测试请走 `npm test` / `npm run test:*`。
 - 失败显形：resume 被拒、进程崩溃、握手超时、非法帧都有明确错误码，不静默降级。
-- 逐轮审计记录在 [docs/test-rounds/](docs/test-rounds/)；最近一次（v0.1.4）结论与证据见 [round-25.md](docs/test-rounds/round-25.md)。
+- 逐轮审计记录在 [docs/test-rounds/](docs/test-rounds/)；最近一次（v0.1.5）结论与证据见 [round-28.md](docs/test-rounds/round-28.md)。
 - README 里的截图可用仓库自带的截图工具复现（先 `npm run ui:seed` 造演示数据）：
 
   ```powershell
@@ -277,8 +303,9 @@ npm run package:win
 | 并发 | 单进程单轮，第二个 `execute` 回 `CLAW_BUSY`；核心用队列串行化，UI 是单会话 |
 | 本地 API 认证 | 无调用方认证。只接受回环 `Host`、带 `Origin` 的请求必须同源；共享机器上其他本地进程仍可调用 `/api/*` |
 | 「自动执行」语义 | 当前映射到 DSH `approval_policy=never`，即自动拒绝需要审批的操作，而不是自动放行 |
-| 代码签名 | 可执行文件未签名，Windows SmartScreen 可能提示 |
-| 解压目录 | profile 里的 runtime 指向解压目录；移动、重命名或同时保留新旧两个目录后需要重新安装 profile |
+| 代码签名 | 默认构建未签名，Windows SmartScreen 可能提示；Release workflow 支持配置 `CSC_LINK` / `CSC_KEY_PASSWORD` 后对 exe 与 Setup 签名 |
+| 安装 / 解压目录 | profile 里的 runtime 指向应用安装（或便携版解压）目录；便携版移动、重命名或同时保留新旧目录后需重新安装 profile。安装版在线升级保持同一目录；卸载不删除用户数据与 DSH profile，但 profile runtime 指向已移除的应用文件，需要重新安装或重新初始化 |
+| 自动更新 | 仅 Setup 安装版支持；当前 public 仓库可直接读取 GitHub Releases，无需额外配置（private fork / 内部镜像可用只读 `GH_TOKEN` 或 `CLAW_UPDATE_URL`）；未签名更新因缺少 publisherName 不做签名校验；检查失败会在「设置 → 关于」显示并允许重试 |
 | 桌宠与待命文件 | 待命文件只保存在桌宠窗口内存里，退出应用即丢失；全局快捷键被其他程序占用时无法注册（仅在主进程日志提示）；桌宠窗口只有形象和回复区接收鼠标，其余透明区域点击穿透 |
 | vendor 许可 | `vendor/blobmark-0.4.0.tgz` 元数据为 `UNLICENSED`，公开或再分发前需确认；`claw-messages` 为 MIT |
 | 其他低优先级项 | 事件追加失败被核心吞掉；after-turn 观察文本会进入 episode 摘要；首次轮转失败后已存 handoff 不会重放；`scripts/install-profile.mjs` 的 profile 参数未校验；「记住…」可保存明文凭据；请求体无上限；未加 CSP |
@@ -295,7 +322,7 @@ npm run package:win
 
 | 文档 | 内容 |
 | --- | --- |
-| [docs/RELEASE.md](docs/RELEASE.md) | Windows 便携版：前置条件、首次使用、手动安装 profile、注意事项 |
+| [docs/RELEASE.md](docs/RELEASE.md) | Windows 安装版与便携版：安装/升级/卸载、自动更新、前置条件、首次使用、手动安装 profile、注意事项 |
 | [docs/PROTOCOL.md](docs/PROTOCOL.md) | 线协议 v1：帧、命令、时序规则、事件翻译表、错误码 |
 | [docs/CONTEXT.md](docs/CONTEXT.md) | 上下文、记忆分层与 episode 轮转 |
 | [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md) | 核心 + runtime 链路的验收记录（历史版本） |

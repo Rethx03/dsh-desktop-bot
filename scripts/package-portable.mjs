@@ -1,7 +1,7 @@
 /**
  * 构建 Windows x64 便携版发布包。
  *
- * 用法：npm run package:win（先 npm install，含 devDependencies）
+ * 用法：npm run package:portable（先 npm install，含 devDependencies；标准安装版见 npm run package:win）
  * 产物：
  *   release/DSH Desktop Bot-win32-x64/
  *   release/DSH-Desktop-Bot-<version>-win32-x64.zip
@@ -48,7 +48,7 @@ function sha256File(filePath) {
 
 async function main() {
   if (process.platform !== 'win32') {
-    throw new Error('package:win 需要在 Windows 上运行');
+    throw new Error('package:portable 需要在 Windows 上运行');
   }
   console.log(`[package] ${productName} v${version} (win32-x64)`);
 
@@ -69,6 +69,7 @@ async function main() {
   const ignore = [
     /\/\.git($|\/)/,
     /\/\.tmp($|\/)/,
+    /\/\.github($|\/)/,
     /\/\.app-data($|\/)/,
     /\/\.e2e-data($|\/)/,
     /\/\.e2e-workspace($|\/)/,
@@ -77,14 +78,16 @@ async function main() {
     /\/vendor($|\/)/,
     /\/docs\/test-rounds($|\/)/,
     /^\/test\/(?!fixtures($|\/))/,
+    /\/electron-builder\.ya?ml$/,
+    /\/package-lock\.json$/,
+    /\/\.gitignore$/,
     /\/.*\.log$/,
     /\/\.env($|\.)/,
     /\/.*\.(pem|key|p12|pfx)$/,
     /\/\.DS_Store$/,
     /\/Thumbs\.db$/,
   ];
-  // 当前全部依赖只在构建期使用（UI 已预先打包），运行时不加载 node_modules。
-  // 若以后出现真正的运行时依赖，packager 的 prune 会负责保留它们。
+  // 没有运行时依赖时省略 node_modules；有依赖（如 electron-updater / yaml）时由 packager prune 保留生产依赖。
   if (Object.keys(pkg.dependencies ?? {}).length === 0) {
     ignore.push(/\/node_modules($|\/)/);
   }

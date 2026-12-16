@@ -8,6 +8,19 @@ contextBridge.exposeInMainWorld('clawShell', {
   openExternal: (url) => ipcRenderer.invoke('shell:open-external', url),
   finishSetup: () => ipcRenderer.invoke('setup:finish'),
   openSetup: () => ipcRenderer.invoke('setup:reopen'),
+  getUpdateState: () => ipcRenderer.invoke('update:get-state'),
+  checkForUpdates: () => ipcRenderer.invoke('update:check'),
+  installUpdate: () => ipcRenderer.invoke('update:install'),
+  onUpdateState: (callback) => {
+    const listener = (_event, state) => callback(state);
+    ipcRenderer.on('update:state', listener);
+    return () => ipcRenderer.removeListener('update:state', listener);
+  },
+  onOpenSettings: (callback) => {
+    const listener = (_event, pane) => callback(pane);
+    ipcRenderer.on('ui:open-settings', listener);
+    return () => ipcRenderer.removeListener('ui:open-settings', listener);
+  },
 });
 
 contextBridge.exposeInMainWorld('clawPet', {

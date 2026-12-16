@@ -22,10 +22,19 @@
  * 用 CJS 写主进程：Electron 的 ESM main 对 'electron' 的解析不稳定（会被
  * node_modules/electron 的启动器包截胡），require('electron') 才是内置模块。
  */
-const { app, BrowserWindow, ipcMain, dialog, shell, nativeImage, globalShortcut, Menu, Tray, screen } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, nativeImage, globalShortcut, Menu, Tray, screen, Notification } = require('electron');
 const path = require('node:path');
 const { readFile, writeFile } = require('node:fs/promises');
 const { pathToFileURL } = require('node:url');
+const { createUpdateController } = require('./update-controller.cjs');
+
+// 从脚本/终端启动时 stdout/stderr 可能是一个随后被关闭的管道；忽略 EPIPE，
+// 避免 console.log / electron-updater 的日志把主进程变成未捕获异常。
+for (const stream of [process.stdout, process.stderr]) {
+  stream?.on?.('error', (error) => {
+    if (error?.code !== 'EPIPE') return;
+  });
+}
 
 const here = __dirname;
 const repoRoot = path.resolve(here, '..');
@@ -70,6 +79,7 @@ let petInputCloseTimer = null;
 let petHideEpoch = 0;
 let petInputHideEpoch = 0;
 let gazeTimer = null;
+let updateController = null;
 
 function isAllowedExternalUrl(url) {
   return typeof url === 'string' && /^(https?:|mailto:)/i.test(url);
@@ -163,6 +173,7 @@ async function openSetupWindow(localOrigin) {
 }
 
 async function openMainWindow(localOrigin) {
+  if (updateController) void updateController.autoCheck();
   if (mainWindow && !mainWindow.isDestroyed()) {
     if (mainWindow.isMinimized()) mainWindow.restore();
     if (!mainWindow.isVisible()) mainWindow.show();
@@ -716,6 +727,84 @@ async function waitForCaptureWindow() {
   throw new Error('no window available for capture');
 }
 
+/* ---------------- 自动更新 ---------------- */
+
+const updateLogger = {
+  info: (...args) => safeLog('log', args),
+  warn: (...args) => safeLog('warn', args),
+  error: (...args) => safeLog('error', args),
+  debug: (...args) => safeLog('debug', args),
+};
+
+function safeLog(level, args) {
+  try {
+    console[level]('[updater]', ...args);
+  } catch {
+    // 日志管道已关闭时不再把主进程带崩。
+  }
+}
+
+function broadcastUpdateState(state) {
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (!win.isDestroyed()) win.webContents.send('update:state', state);
+  }
+}
+
+/** 从更新通知打开「设置 → 关于」。 */
+function revealUpdateSettings() {
+  const send = () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (mainWindow.webContents.isLoading()) {
+      mainWindow.webContents.once('did-finish-load', () => {
+        if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('ui:open-settings', 'about');
+      });
+    } else {
+      mainWindow.webContents.send('ui:open-settings', 'about');
+    }
+  };
+  void openWorkspaceFromPet().finally(send);
+}
+
+function notifyUpdateDownloaded(state) {
+  if (!Notification?.isSupported?.()) return;
+  try {
+    const label = state?.version ? `v${state.version}` : '新版本';
+    const notification = new Notification({
+      title: 'DSH Desktop Bot 更新已下载',
+      body: `${label} 已下载，退出应用时会自动安装；点击查看并立即重启安装。`,
+    });
+    notification.on('click', () => revealUpdateSettings());
+    notification.show();
+  } catch (error) {
+    console.warn('[dsh-desktop-bot] update notification failed:', error?.message ?? error);
+  }
+}
+
+function initUpdater() {
+  if (updateController) return updateController;
+  try {
+    const { autoUpdater } = require('electron-updater');
+    updateController = createUpdateController({
+      autoUpdater,
+      app,
+      onState: (state) => broadcastUpdateState(state),
+      onDownloaded: (state) => notifyUpdateDownloaded(state),
+      logger: updateLogger,
+    });
+    updateController.bind();
+  } catch (error) {
+    console.error('[dsh-desktop-bot] failed to initialize updater:', error?.message ?? error);
+    updateController = null;
+  }
+  return updateController;
+}
+
+function registerUpdateIpc() {
+  ipcMain.handle('update:get-state', () => updateController?.getState() ?? null);
+  ipcMain.handle('update:check', () => updateController?.checkForUpdates() ?? null);
+  ipcMain.handle('update:install', () => updateController?.installUpdate() ?? { ok: false, error: '更新模块未初始化' });
+}
+
 async function boot() {
   const { startServer } = await import(pathToFileURL(path.join(repoRoot, 'app', 'server.mjs')).href);
   const appData = app.getPath('appData');
@@ -737,6 +826,8 @@ async function boot() {
   localOrigin = new URL(server.url).origin;
   appDataDir = dataDir;
   registerPetIpc();
+  initUpdater();
+  registerUpdateIpc();
   const refreshPetTracking = () => {
     if (!gazeTimer) return;
     stopPetCursorTracking();

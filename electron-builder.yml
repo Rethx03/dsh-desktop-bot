@@ -1,0 +1,51 @@
+appId: com.dshdesktopbot.app
+productName: DSH Desktop Bot
+copyright: Copyright © 2026 Rethx03
+asar: false
+
+directories:
+  output: release
+  buildResources: build
+
+files:
+  - app/**/*
+  - electron/**/*
+  - runtime/**/*
+  - src/**/*
+  - scripts/install-profile.mjs
+  - build/icon.ico
+  - package.json
+
+extraFiles:
+  - from: README.md
+    to: README.md
+  - from: docs/RELEASE.md
+    to: README-RELEASE.md
+
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  icon: build/icon.ico
+  verifyUpdateCodeSignature: true
+  artifactName: DSH-Desktop-Bot-Setup-${version}-x64.${ext}
+
+nsis:
+  oneClick: false
+  perMachine: false
+  selectPerMachineByDefault: false
+  allowElevation: true
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: DSH Desktop Bot
+  runAfterFinish: true
+  deleteAppDataOnUninstall: false
+  uninstallDisplayName: DSH Desktop Bot ${version}
+  artifactName: DSH-Desktop-Bot-Setup-${version}-x64.${ext}
+
+publish:
+  - provider: github
+    owner: Rethx03
+    repo: dsh-desktop-bot

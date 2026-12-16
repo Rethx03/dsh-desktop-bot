@@ -1,0 +1,91 @@
+name: Release Windows installer
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run tests
+        run: npm test
+
+      - name: Verify tag matches package version
+        shell: pwsh
+        run: |
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $tag = "${{ github.ref_name }}"
+          if ("v$version" -ne $tag) {
+            throw "Tag $tag does not match package.json version v$version. Bump the version and push a matching tag."
+          }
+          Write-Host "Releasing v$version"
+
+      - name: Build NSIS installer and portable package
+        shell: pwsh
+        env:
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: npm run package:win:all
+
+      - name: Verify release artifacts
+        shell: pwsh
+        run: |
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $setup = "release/DSH-Desktop-Bot-Setup-$version-x64.exe"
+          $required = @(
+            $setup,
+            "$setup.blockmap",
+            "$setup.sha256",
+            "release/latest.yml",
+            "release/DSH-Desktop-Bot-$version-win32-x64.zip",
+            "release/DSH-Desktop-Bot-$version-win32-x64.zip.sha256"
+          )
+          foreach ($file in $required) {
+            if (-not (Test-Path -LiteralPath $file)) { throw "Missing release artifact: $file" }
+            $size = [math]::Round((Get-Item -LiteralPath $file).Length / 1MB, 1)
+            Write-Host "OK $file ($size MB)"
+          }
+          $latest = Get-Content -LiteralPath "release/latest.yml" -Raw
+          if ($latest -notmatch "(?m)^version: $([regex]::Escape($version))\s*$") { throw "latest.yml version mismatch" }
+          if ($latest -notmatch "DSH-Desktop-Bot-Setup-$([regex]::Escape($version))-x64\.exe") { throw "latest.yml setup path mismatch" }
+
+      - name: Publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $tag = "${{ github.ref_name }}"
+          $assets = @(
+            "release/DSH-Desktop-Bot-Setup-$version-x64.exe",
+            "release/DSH-Desktop-Bot-Setup-$version-x64.exe.blockmap",
+            "release/DSH-Desktop-Bot-Setup-$version-x64.exe.sha256",
+            "release/latest.yml",
+            "release/DSH-Desktop-Bot-$version-win32-x64.zip",
+            "release/DSH-Desktop-Bot-$version-win32-x64.zip.sha256"
+          )
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -ne 0) {
+            # 先建 draft，等 latest.yml / 安装包全部上传后再发布，避免自动更新检查到半成品。
+            gh release create $tag --draft --title "DSH Desktop Bot $tag" --generate-notes
+          }
+          gh release upload $tag @assets --clobber
+          gh release edit $tag --draft=false
