@@ -31,7 +31,7 @@ export function buildTranscript(events) {
         turns.push(current);
         break;
       case 'assistant.delta':
-        if (current) current.assistantText += event.text ?? '';
+        if (current && event.afterTurn !== true) current.assistantText += event.text ?? '';
         break;
       case 'tool.started':
         if (current) {
@@ -58,6 +58,7 @@ export function buildTranscript(events) {
         break;
       case 'turn.ended':
         if (current) {
+          if (typeof event.text === 'string' && event.text !== '') current.assistantText = event.text;
           current.status = event.status ?? 'failed';
           current.error = event.error ?? null;
           current.endedAt = event.at ?? null;

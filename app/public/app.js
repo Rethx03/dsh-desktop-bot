@@ -1,6 +1,6 @@
 import { createStream } from 'claw-messages';
 import 'claw-messages/styles.css';
-import { createMarkdownTextRenderer } from 'claw-messages/markdown';
+import { createMarkdownTextRenderer, renderMarkdown } from 'claw-messages/markdown';
 import { mountBlobMark, AVATAR_PRESETS, COLOR_OPTIONS, SHAPE_OPTIONS } from 'blobmark/vanilla';
 import 'blobmark/style.css';
 import { ChatModel } from '../../src/ui/chat-model.js';
@@ -31,6 +31,22 @@ let lastEyeColor = PET_EYE_DEFAULT_COLOR;
 let stream = null;
 let state = null;
 let activeConversationId = null;
+let mainConversationId = null;
+let selectedBotId = null;
+let selectedBotProfile = null;
+let subBots = [];
+let subBotApprovals = [];
+let subBotRevision = 0;
+let timelineLoad = null;
+const subBotRows = new Map();
+const BOT_STATUS = { idle: '空闲', queued: '排队中', running: '执行中', approval: '待审批', sleeping: '睡眠', archived: '已归档' };
+const CHILD_NOTICE_STATUS = new Map([
+  ['completed', '任务已完成'],
+  ['failed', '任务失败'],
+  ['cancelled', '任务已停止'],
+  ['interrupted', '任务已中断'],
+  ['question', '等待主 Bot 回答'],
+]);
 let activeTurn = false;
 let stopping = false;
 let pendingTheme = null;
@@ -189,7 +205,8 @@ function renderQuestionCard(message) {
   head.className = 'cm-question-head';
   const title = document.createElement('span');
   title.className = 'cm-question-title';
-  title.textContent = questions.length > 1 ? `需要你回答 ${questions.length} 个问题` : '需要你回答';
+  title.textContent = selectedBotId ? '子 Bot 向主 Bot 提问'
+    : questions.length > 1 ? `需要你回答 ${questions.length} 个问题` : '需要你回答';
   head.appendChild(title);
   const badge = document.createElement('span');
   badge.className = 'cm-question-status';
@@ -222,10 +239,10 @@ function renderQuestionCard(message) {
     const answer = Array.isArray(message.answers)
       ? message.answers.find((entry) => entry.id === question.id)
       : null;
-    if (settled) {
+    if (settled || selectedBotId) {
       const line = document.createElement('div');
       line.className = 'cm-question-answer';
-      line.textContent = `回答：${questionAnswerText(answer) || '未回答'}`;
+      line.textContent = settled ? `回答：${questionAnswerText(answer) || '未回答'}` : '等待主 Bot 回答';
       item.appendChild(line);
       box.appendChild(item);
       return;
@@ -271,7 +288,7 @@ function renderQuestionCard(message) {
     box.appendChild(item);
   });
 
-  if (!settled) {
+  if (!settled && !selectedBotId) {
     const actions = document.createElement('div');
     actions.className = 'cm-question-actions';
     const submit = document.createElement('button');
@@ -439,6 +456,80 @@ function settleTurnGroup() {
   setGroupOpen(group, turnHasPending(turnSeq));
 }
 
+function renderChildNotice(message) {
+  const card = document.createElement('article');
+  card.className = 'child-notice';
+  card.dataset.status = message.status ?? '';
+  const header = document.createElement('div');
+  header.className = 'child-notice-header';
+  const body = document.createElement('div');
+  body.className = 'child-notice-body';
+  body.id = `${message.id}-body`;
+  body.hidden = true;
+
+  const toggle = document.createElement('button');
+  toggle.type = 'button';
+  toggle.className = 'child-notice-toggle';
+  toggle.setAttribute('aria-controls', body.id);
+  toggle.setAttribute('aria-expanded', 'false');
+  const chevron = document.createElement('span');
+  chevron.className = 'child-notice-chevron';
+  chevron.setAttribute('aria-hidden', 'true');
+  chevron.innerHTML = CHEVRON_ICON;
+  const name = document.createElement('strong');
+  name.textContent = message.name || '子 Bot';
+  const status = document.createElement('span');
+  status.className = 'child-notice-status';
+  status.textContent = CHILD_NOTICE_STATUS.get(message.status) ?? '任务通知';
+  toggle.append(chevron, name, status);
+  toggle.addEventListener('click', () => {
+    body.hidden = !body.hidden;
+    toggle.setAttribute('aria-expanded', String(!body.hidden));
+    if (!body.hidden && !body.hasChildNodes()) {
+      if (Array.isArray(message.questions) && message.questions.length) {
+        const questions = document.createElement('ul');
+        for (const question of message.questions) {
+          const item = document.createElement('li');
+          item.textContent = [question?.header, question?.question ?? question?.text, question?.detail]
+            .filter(Boolean).join('\n');
+          questions.appendChild(item);
+        }
+        body.appendChild(questions);
+      }
+      if (message.error) {
+        const error = document.createElement('p');
+        error.textContent = message.error;
+        body.appendChild(error);
+      }
+      if (message.reply) {
+        const reply = renderMarkdown(message.reply, renderCtx);
+        body.appendChild(reply);
+        if (message.fullReplyTaskId) {
+          void api(`/api/sub-bots/${encodeURIComponent(message.botId)}/events`).then(({ events }) => {
+            const turn = events.findLast((event) => event.kind === 'turn.ended' && event.sourceTaskId === message.fullReplyTaskId);
+            if (turn?.text?.length > message.reply.length) reply.replaceWith(renderMarkdown(turn.text, renderCtx));
+          }).catch(() => { /* 子会话不可用时继续展示已保存的回复。 */ });
+        }
+      }
+      if (!body.hasChildNodes()) body.textContent = '没有可显示的回调详情';
+    }
+  });
+  header.appendChild(toggle);
+  if (message.botId) {
+    const jump = document.createElement('button');
+    jump.type = 'button';
+    jump.className = 'child-notice-jump';
+    jump.textContent = '查看对话';
+    jump.setAttribute('aria-label', `查看${name.textContent}的对话`);
+    jump.addEventListener('click', () => {
+      void openConversation(message.botId, message.botId).catch((error) => notify(error.message, { tone: 'fail' }));
+    });
+    header.appendChild(jump);
+  }
+  card.append(header, body);
+  return card;
+}
+
 /**
  * 追加一条消息并登记它的节点。过程组件进所属轮次的折叠栏，其余直接进消息流。
  * replay：回放 / 换主题重建，按消息的最终状态整条渲染，不走流式控制器。
@@ -447,8 +538,19 @@ function appendEntry(message, { replay = false } = {}) {
   const group = PROCESS_KINDS.has(message.kind) ? turnGroupFor(messageTurn.get(message.id) ?? turnSeq, replay) : null;
   const s = group ? group.stream : ensureStream();
   const host = group ? group.inner : streamEl;
+  if (selectedBotId && message.kind === 'text') {
+    const sender = message.role === 'user';
+    const author = document.createElement('div');
+    author.className = sender ? 'sub-bot-author sub-bot-author--sender' : 'sub-bot-author';
+    author.textContent = sender ? '主 Bot' : selectedSubBot()?.name ?? '子 Bot';
+    host.appendChild(author);
+  }
   let entry;
-  if (message.kind === 'question') {
+  if (message.kind === 'child-notice') {
+    const node = renderChildNotice(message);
+    host.appendChild(node);
+    entry = { node };
+  } else if (message.kind === 'question') {
     // 问答卡是宿主自绘的，不走 claw-messages 的 renderer。
     const node = renderQuestionCard(message);
     host.appendChild(node);
@@ -503,6 +605,7 @@ function resetStreamForTheme(theme) {
 
 function applyActions(actions) {
   const s = ensureStream();
+  const follow = nearBottom();
   let userAppended = false;
   for (const action of actions) {
     if (action.op === 'append') {
@@ -518,9 +621,14 @@ function applyActions(actions) {
         entry.controller.push(action.text);
         continue;
       }
-      if (entry?.streamingMarkdown) {
-        const message = model.messages.find((item) => item.id === action.id);
-        if (message) scheduleMarkdownRedraw(entry, message);
+      const message = model.messages.find((item) => item.id === action.id);
+      if (entry?.node && message?.kind === 'text' && message.role === 'bot') {
+        // 回放可能发生在本轮还在生成时，此时需要继续更新回放建立的节点。
+        entry.streamingMarkdown = true;
+        entry.messageId = message.id;
+        scheduleMarkdownRedraw(entry, message);
+      } else if (entry?.node && message?.kind === 'thinking') {
+        entry.node = (entry.stream ?? s).update(entry.node, message);
       }
       continue;
     }
@@ -535,6 +643,9 @@ function applyActions(actions) {
       if (entry?.streamingMarkdown) {
         flushMarkdownRedraw(entry);
         entry.streamingMarkdown = false;
+      } else if (entry?.node) {
+        const message = model.messages.find((item) => item.id === action.id);
+        if (message?.kind === 'thinking') entry.node = (entry.stream ?? s).update(entry.node, message);
       }
       continue;
     }
@@ -548,11 +659,16 @@ function applyActions(actions) {
         entry.node = next;
         continue;
       }
+      if (entry.node && message.kind === 'text' && message.role === 'bot') {
+        redrawMarkdown(entry, message);
+        continue;
+      }
       if (entry.node) entry.node = (entry.stream ?? s).update(entry.node, message);
       continue;
     }
     if (action.op === 'remove') {
       const entry = entryNodes.get(action.id);
+      if (entry?.timer) clearTimeout(entry.timer);
       if (entry?.node) (entry.stream ?? s).remove(entry.node);
       entryNodes.delete(action.id);
       continue;
@@ -560,7 +676,7 @@ function applyActions(actions) {
   }
   if (actions.length > 0) {
     syncEmpty();
-    stickToBottom();
+    if (follow) stickToBottom(true);
     if (userAppended) rebuildPromptRail();
   }
 }
@@ -570,13 +686,15 @@ function syncEmpty() {
   $('stream-empty').hidden = model.messages.length > 0;
 }
 
+function nearBottom() {
+  return scrollerEl.scrollHeight - scrollerEl.scrollTop - scrollerEl.clientHeight < 120;
+}
+
 /** 贴底跟随；用户主动往上翻时不打扰。 */
 function stickToBottom(force = false) {
-  const element = scrollerEl;
-  const nearBottom = element.scrollHeight - element.scrollTop - element.clientHeight < 120;
-  if (!force && !nearBottom) return;
+  if (!force && !nearBottom()) return;
   requestAnimationFrame(() => {
-    element.scrollTop = element.scrollHeight;
+    scrollerEl.scrollTop = scrollerEl.scrollHeight;
     updateScrollAffordance();
   });
 }
@@ -594,19 +712,20 @@ const renderCtx = { doc: document, emit: handleAction };
  * 再按块就地打进已有节点（见 markdown-stream.js）。对不上时退回整条替换。
  */
 function redrawMarkdown(entry, message) {
-  if (!stream) return;
+  if (!stream || !entry.node.isConnected) return;
+  const follow = nearBottom();
   try {
     const box = entry.node.querySelector('.cm-md');
     const next = textRenderer(message, renderCtx).querySelector('.cm-md');
     if (box && next && patchMarkdown(box, next)) {
-      stickToBottom();
+      if (follow) stickToBottom(true);
       return;
     }
   } catch (error) {
     console.error('流式重绘失败，改用整条替换', error);
   }
   entry.node = (entry.stream ?? stream).update(entry.node, message);
-  stickToBottom();
+  if (follow) stickToBottom(true);
 }
 
 function scheduleMarkdownRedraw(entry, message) {
@@ -691,12 +810,115 @@ function sortConversations(conversations) {
   return [...conversations].sort((a, b) => String(b.createdAt ?? '').localeCompare(String(a.createdAt ?? '')));
 }
 
-async function openConversation(id) {
+function selectedSubBot() {
+  return subBots.find((bot) => bot.id === selectedBotId) ?? selectedBotProfile;
+}
+
+function renderBotSelection() {
+  const bot = selectedSubBot();
+  $('sub-bot-header').hidden = !selectedBotId;
+  $('sub-bot-name').textContent = bot?.name ?? '';
+  $('sub-bot-status').textContent = bot ? BOT_STATUS[bot.status] ?? bot.status : '';
+  $('composer').hidden = Boolean(selectedBotId);
+  $('avatar').setAttribute('aria-current', String(!selectedBotId));
+  $('stream-empty-title').textContent = selectedBotId ? '还没有委派记录' : '今天想做点什么？';
+  $('stream-empty-hint').textContent = selectedBotId ? '主 Bot 派发的任务与回复会显示在这里' : 'Enter 发送 · Shift + Enter 换行';
+  for (const [id, { row }] of subBotRows) row.setAttribute('aria-current', String(id === selectedBotId));
+  const approvals = $('sub-bot-approvals');
+  approvals.hidden = Boolean(selectedBotId) || !subBotApprovals.length;
+  approvals.replaceChildren(...subBotApprovals.map(({ botId, name, summary }) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = `${name} 等待审批 · 查看请求`;
+    button.title = summary ?? '';
+    button.addEventListener('click', () => {
+      void openConversation(botId, botId).catch((error) => notify(error.message, { tone: 'fail' }));
+    });
+    return button;
+  }));
+}
+
+async function refreshSubBots() {
+  const revision = ++subBotRevision;
+  const { bots, approvals = [] } = await api('/api/sub-bots');
+  if (revision !== subBotRevision) return;
+  const previous = subBots.find((bot) => bot.id === selectedBotId);
+  subBots = bots;
+  subBotApprovals = approvals;
+  if (previous && !bots.some((bot) => bot.id === selectedBotId)) {
+    selectedBotProfile = { ...previous, mode: 'archived', status: 'archived' };
+  }
+  for (const [id, entry] of subBotRows) {
+    if (bots.some((bot) => bot.id === id)) continue;
+    entry.mark.destroy();
+    entry.row.remove();
+    subBotRows.delete(id);
+  }
+  for (const bot of bots) {
+    let entry = subBotRows.get(bot.id);
+    if (!entry) {
+      const row = document.createElement('button');
+      row.type = 'button';
+      row.className = 'rail-item';
+      row.dataset.botId = bot.id;
+      const icon = document.createElement('span');
+      icon.className = 'sub-bot-mark';
+      icon.setAttribute('aria-hidden', 'true');
+      const meta = document.createElement('span');
+      meta.className = 'sub-bot-meta';
+      const name = document.createElement('strong');
+      const status = document.createElement('small');
+      meta.append(name, status);
+      row.append(icon, meta);
+      row.addEventListener('click', () => {
+        void openConversation(bot.id, bot.id).catch((error) => notify(error.message, { tone: 'fail' }));
+      });
+      $('sub-bot-list').appendChild(row);
+      entry = { row, name, status, mark: mountBlobMark(icon, { ...bot.avatar, size: 34, interactive: false }) };
+      subBotRows.set(bot.id, entry);
+    }
+    entry.row.title = bot.role;
+    entry.name.textContent = bot.name;
+    entry.status.textContent = BOT_STATUS[bot.status] ?? bot.status;
+    entry.row.dataset.status = bot.status;
+    entry.mark.setShape(bot.avatar.shape);
+    entry.mark.setColor(bot.avatar.color);
+  }
+  renderBotSelection();
+}
+
+async function openConversation(id, botId = null, { refresh = false } = {}) {
+  const previous = { id: activeConversationId, botId: selectedBotId, profile: selectedBotProfile };
   activeConversationId = id;
-  lastSend = null;
-  const { events } = await api(`/api/conversations/${id}/events`);
-  // 连点两个会话时，慢的那个响应不该盖掉后点的那个。
-  if (activeConversationId !== id) return;
+  selectedBotId = botId;
+  selectedBotProfile = null;
+  renderBotSelection();
+  const loading = { pending: [] };
+  timelineLoad = loading;
+  let events;
+  try {
+    const endpoint = botId ? `/api/sub-bots/${encodeURIComponent(botId)}/events` : `/api/conversations/${id}/events`;
+    const timeline = id ? await api(endpoint) : { events: [] };
+    if (timelineLoad !== loading) return;
+    events = timeline.events;
+    selectedBotProfile = timeline.bot ?? null;
+    if (!botId) mainConversationId = id;
+    renderBotSelection();
+    if (!refresh) lastSend = null;
+  } catch (error) {
+    if (timelineLoad !== loading) return;
+    activeConversationId = previous.id;
+    selectedBotId = previous.botId;
+    selectedBotProfile = previous.profile;
+    renderBotSelection();
+    throw error;
+  } finally {
+    if (timelineLoad === loading) timelineLoad = null;
+  }
+  const persisted = new Set(events.map((event) => event.eventId).filter(Boolean));
+  events.push(...loading.pending.filter((event) => !persisted.has(event.eventId)));
+  const follow = !refresh || nearBottom();
+  const scrollTop = scrollerEl.scrollTop;
   model = new ChatModel();
   entryNodes.clear();
   turnGroups.clear();
@@ -720,7 +942,8 @@ async function openConversation(id) {
   for (const message of model.messages) appendEntry(message, { replay: true });
   syncEmpty();
   rebuildPromptRail();
-  stickToBottom(true);
+  if (follow) stickToBottom(true);
+  else scrollerEl.scrollTop = scrollTop;
   updateScrollAffordance();
   // 回放里最后一轮还没收尾（刷新时正在跑）：恢复运行态。
   const started = events.findLastIndex((event) => event.kind === 'turn.started');
@@ -740,6 +963,7 @@ async function newConversation() {
 }
 
 async function send(text, attachments = null) {
+  if (selectedBotId) return;
   if (!activeConversationId) await newConversation();
   stickToBottom(true);
   await api('/api/turn', {
@@ -750,7 +974,7 @@ async function send(text, attachments = null) {
 
 /** 重试：把这一轮的用户消息原样再发一次。 */
 function retryLastPrompt() {
-  if (activeTurn) return;
+  if (activeTurn || selectedBotId) return;
   const payload = retryPayload({ lastSend, messages: model.messages });
   if (!payload.text && !(payload.attachments?.length > 0)) return;
   setRunning(true);
@@ -787,19 +1011,40 @@ async function stop() {
 function connectEvents() {
   const source = new EventSource('/api/events');
   source.onopen = () => {
-    if (!eventsDown) return;
-    eventsDown = false;
-    hideToast();
+    void refreshSubBots().catch((error) => notify(error.message, { tone: 'fail' }));
+    if (eventsDown) {
+      eventsDown = false;
+      hideToast();
+    }
+    // 首次订阅与历史读取之间，以及重连前，都可能已经有事件落盘。
+    if (activeConversationId && !timelineLoad) {
+      void openConversation(activeConversationId, selectedBotId, { refresh: true })
+        .catch((error) => notify(`同步对话失败：${error.message}`, { tone: 'warn' }));
+    }
   };
   source.onmessage = (message) => {
-    const event = JSON.parse(message.data);
+    let event;
+    try {
+      event = JSON.parse(message.data);
+    } catch {
+      return;
+    }
+    if (!event || typeof event !== 'object') return;
+    if (event.kind === 'sub-bots.changed') {
+      void refreshSubBots().catch((error) => notify(error.message, { tone: 'fail' }));
+      return;
+    }
     if (event.conversationId !== activeConversationId) return;
+    if (timelineLoad) {
+      timelineLoad.pending.push(event);
+      return;
+    }
     if (event.kind === 'turn.started') {
       turnSeq += 1;
       setRunning(true);
     }
     applyActions(model.apply(event));
-    renderAvatarState(event.kind);
+    if (!selectedBotId) renderAvatarState(event.kind);
     if (event.kind === 'turn.ended') {
       // 本轮到此为止：把过程组件收成一条栏，最后的文本总结留在外面。
       settleTurnGroup();
@@ -839,7 +1084,8 @@ function avatarLook() {
 function mountAvatar() {
   if (avatar) avatar.destroy();
   $('avatar').innerHTML = '';
-  avatar = mountBlobMark($('avatar'), { ...avatarLook(), size: 132 });
+  avatar = mountBlobMark($('avatar'), { ...avatarLook(), size: 132, interactive: false });
+  avatar.element.setAttribute('aria-hidden', 'true');
   wireAvatarGaze();
 }
 
@@ -1620,6 +1866,27 @@ function wireSettings() {
       notify(`切换工作区失败：${error.message}`, { tone: 'fail' });
     }
   });
+  $('scan-orphan-uploads').addEventListener('click', async (event) => {
+    const button = event.currentTarget;
+    const status = $('orphan-uploads-status');
+    button.disabled = true;
+    try {
+      const { count } = await api('/api/data/orphan-uploads');
+      if (!count) {
+        status.textContent = '没有可清理的未引用附件。';
+        return;
+      }
+      status.textContent = `找到 ${count} 个未引用附件。`;
+      if (!window.confirm(`永久删除这 ${count} 个未引用附件？`)) return;
+      const removed = await api('/api/data/orphan-uploads', { method: 'POST' });
+      status.textContent = `已清理 ${removed.count} 个未引用附件。`;
+    } catch (error) {
+      status.textContent = `附件检查或清理失败：${error.message}`;
+    } finally {
+      button.disabled = false;
+    }
+  });
+
   $('rerun-setup').addEventListener('click', async () => {
     if (!window.confirm('重新运行初始化配置？历史对话与记忆会保留。')) return;
     try {
@@ -2775,6 +3042,13 @@ async function boot() {
   const first = sortConversations(state.conversations)[0];
   if (first) await openConversation(first.id);
   if (!new URLSearchParams(location.search).has('noevents')) connectEvents();
+  else await refreshSubBots();
+  $('avatar').addEventListener('click', () => {
+    avatar?.poke('bounce');
+    if (selectedBotId) {
+      void openConversation(mainConversationId).catch((error) => notify(error.message, { tone: 'fail' }));
+    }
+  });
 
   if (new URLSearchParams(location.search).has('settings')) {
     openSettings(new URLSearchParams(location.search).get('pane') ?? 'general');
@@ -2782,6 +3056,7 @@ async function boot() {
 
   $('composer').addEventListener('submit', (event) => {
     event.preventDefault();
+    if (selectedBotId) return;
     if (activeTurn) {
       void stop();
       return;

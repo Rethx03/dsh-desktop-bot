@@ -5,6 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { ClawCore, CORE_ERRORS } from '../../src/core/claw-core.js';
+import { ConversationStore } from '../../src/core/store.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const mockPath = path.join(here, '..', 'fixtures', 'mock-runtime.mjs');
@@ -85,6 +86,20 @@ test('同一会话第二轮：session_id 不变，turnCount 累加', async (t) =
   const after = core.getConversation(conversation.id);
   assert.equal(after.turnCount, 2);
   assert.equal(after.state, 'idle');
+});
+
+test('超时保留已生成的文字，下一轮更换 runtime 并续接同一会话', async (t) => {
+  const { core } = await makeCore(t, { mode: 'timeout_once', coreOptions: { turnTimeoutMs: 500 } });
+  const events = collector(core);
+  const conversation = await core.createConversation({ cwd: process.cwd() });
+  const interrupted = await core.send(conversation.id, '模拟超时').result;
+  assert.equal(interrupted.error.code, 'CLAW_TURN_TIMEOUT');
+  assert.equal(interrupted.text, '超时前已输出一部分');
+  const result = await core.send(conversation.id, '下一轮').result;
+  assert.equal(result.ok, true);
+  assert.equal(result.sessionId, interrupted.sessionId);
+  assert.ok(events.some((event) => event.kind === 'runtime.ready'));
+  assert.equal((await core.history(conversation.id)).turns[0].assistantText, interrupted.text);
 });
 
 test('resume 被拒：会话标记丢失，后续发送被拦下，resetSession 才放行', async (t) => {
@@ -315,6 +330,41 @@ test('手动审批：close 时未决审批收敛为拒绝', async (t) => {
   await core.close();
   const outcome = await turn.result;
   assert.equal(outcome.ok, false);
+});
+
+test('核心 close 等待活动轮次结束事件写入及会话状态提交', async (t) => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'claw-slow-close-'));
+  const store = new ConversationStore(dir);
+  const append = store.appendEvent.bind(store);
+  const reached = Promise.withResolvers();
+  const disk = Promise.withResolvers();
+  store.appendEvent = async (id, event) => {
+    if (event.kind === 'turn.ended') {
+      reached.resolve();
+      await disk.promise;
+    }
+    return append(id, event);
+  };
+  const { core } = await makeCore(t, { mode: 'slow', coreOptions: { store } });
+  const events = collector(core);
+  const conv = await core.createConversation({});
+  const turn = core.send(conv.id, '停止前还有收尾');
+  await waitForEvent(events, (event) => event.kind === 'session.bound');
+  const closing = core.close();
+  assert.equal(core.close(), closing);
+  let closed = false;
+  void closing.then(() => { closed = true; });
+  try {
+    await reached.promise;
+    assert.equal(closed, false);
+    assert.equal((await store.readEvents(conv.id)).some((event) => event.kind === 'turn.ended'), false);
+  } finally {
+    disk.resolve();
+  }
+  await closing;
+  assert.equal((await turn.result).status, 'cancelled');
+  assert.equal(store.getConversation(conv.id).state, 'idle');
+  assert.equal((await store.readEvents(conv.id)).at(-1).status, 'cancelled');
 });
 
 test('自发反馈：主回合后追加一次带 after_turn 标记的小动作', async (t) => {

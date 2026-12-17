@@ -15,6 +15,7 @@ import { createQuestionBridge } from './question-bridge.js';
 import { buildUserContent, stripAttachmentTokens } from './user-content.js';
 import { agentEntry, filePathOf, isFileTool, isSubagentTool, isTodoTool, parseTodoSteps } from './tool-events.js';
 import { ContextRegistry, composeInjectedContext } from './context-injection.js';
+import { installHostTools } from './host-tools.js';
 
 export const name = 'claw-runtime';
 export const inject = ['agents', 'sessions', 'agentDefaultModel', 'systemPrompt'];
@@ -126,6 +127,10 @@ export class StdioServer {
     await this.loaded;
     this.registerPromptContexts();
     this.modules = await this.loadModules();
+    if (process.env.CLAW_HOST_BOT_TOOLS === '1' && this.ctx.get('tools')) {
+      const { defineTool } = await importDsh('@deepseek-ai/dsh-tools');
+      this.hostTools = installHostTools(this, defineTool, this.ctx.get('tools'));
+    }
     if (this.ctx.get('approval')) {
       this.bridge = createApprovalBridge({
         sendFrame: (frame) => this.write(frame),
@@ -246,6 +251,9 @@ export class StdioServer {
         return;
       case 'question_reply':
         this.questions?.reply(command.ask_id, command.answers);
+        return;
+      case 'host_tool_reply':
+        this.hostTools?.reply(command);
         return;
       case 'models':
         await this.handleModels();
@@ -400,7 +408,7 @@ export class StdioServer {
           }
           agent.followup(this.modules.createUserMessage({
             content: userContent,
-            source: { kind: 'user' },
+            source: { kind: command.child_notice === true ? 'claw-child-notice' : 'user' },
           }));
           await agent.whenIdle();
           status = statusOf(turnEnd, this.cancelRequested === requestId);
@@ -727,6 +735,7 @@ export class StdioServer {
   shutdown() {
     if (this.closed) return;
     this.closed = true;
+    this.hostTools?.close();
     this.bridge?.rejectAll();
     this.offApproval?.();
     this.questions?.rejectAll();

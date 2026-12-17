@@ -61,3 +61,17 @@ test('用量汇总', () => {
 test('空事件流得到空视图', () => {
   assert.deepEqual(buildTranscript([]), { turns: [] });
 });
+
+test('历史使用完整结果补齐缺失增量，保留中断前文本并忽略自发反馈', () => {
+  const { turns } = buildTranscript([
+    { kind: 'turn.started', turnId: 't1' },
+    { kind: 'assistant.delta', text: '流式开头' },
+    { kind: 'assistant.delta', text: '自发反馈', afterTurn: true },
+    { kind: 'turn.ended', status: 'completed', text: '流式开头还有后续' },
+    { kind: 'turn.started', turnId: 't2' },
+    { kind: 'assistant.delta', text: '部分输出' },
+    { kind: 'assistant.delta', text: '自发反馈', afterTurn: true },
+    { kind: 'turn.ended', status: 'failed', text: '' },
+  ]);
+  assert.deepEqual(turns.map((turn) => turn.assistantText), ['流式开头还有后续', '部分输出']);
+});

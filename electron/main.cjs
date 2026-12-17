@@ -27,6 +27,7 @@ const path = require('node:path');
 const { readFile, writeFile } = require('node:fs/promises');
 const { pathToFileURL } = require('node:url');
 const { createUpdateController } = require('./update-controller.cjs');
+const { createShutdown } = require('./shutdown.cjs');
 
 // 从脚本/终端启动时 stdout/stderr 可能是一个随后被关闭的管道；忽略 EPIPE，
 // 避免 console.log / electron-updater 的日志把主进程变成未捕获异常。
@@ -59,6 +60,7 @@ const capturePath = process.env.CLAW_CAPTURE;
 const captureDelay = Number(process.env.CLAW_CAPTURE_DELAY ?? 2500);
 
 let server = null;
+let serverStarting = null;
 let localOrigin = null;
 let appDataDir = null;
 let mainWindow = null;
@@ -89,13 +91,22 @@ function delay(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function shutdown() {
-  try {
-    await server?.close();
-  } finally {
-    app.quit();
-  }
-}
+const shutdown = createShutdown({
+  async cleanup() {
+    isQuitting = true;
+    stopPetDrag();
+    stopPetCursorTracking();
+    destroyTray();
+    const running = server ?? await serverStarting?.catch(() => null);
+    try {
+      await running?.close();
+    } finally {
+      server = null;
+    }
+  },
+  quit: () => app.quit(),
+  onError: (error) => console.error('[dsh-desktop-bot] failed to close:', error),
+});
 
 function secureWindowContents(win, localOrigin) {
   // 只允许停留在本地工作台；外部链接交给系统浏览器，新窗口一律拒绝。
@@ -789,6 +800,7 @@ function initUpdater() {
       app,
       onState: (state) => broadcastUpdateState(state),
       onDownloaded: (state) => notifyUpdateDownloaded(state),
+      beforeInstall: shutdown.prepare,
       logger: updateLogger,
     });
     updateController.bind();
@@ -802,7 +814,16 @@ function initUpdater() {
 function registerUpdateIpc() {
   ipcMain.handle('update:get-state', () => updateController?.getState() ?? null);
   ipcMain.handle('update:check', () => updateController?.checkForUpdates() ?? null);
-  ipcMain.handle('update:install', () => updateController?.installUpdate() ?? { ok: false, error: '更新模块未初始化' });
+  ipcMain.handle('update:install', async () => {
+    if (!updateController) return { ok: false, error: '更新模块未初始化' };
+    const result = await updateController.installUpdate();
+    if (!result.ok && isQuitting) {
+      dialog.showErrorBox('更新安装失败', result.error);
+      app.relaunch();
+      void shutdown.requestQuit();
+    }
+    return result;
+  });
 }
 
 async function boot() {
@@ -815,7 +836,8 @@ async function boot() {
   // 任务栏图标按 appId 归组；图标文件在 build/icon.ico（由 source-icon.png 生成）。
   app.setAppUserModelId(APP_ID);
 
-  server = await startServer({
+  if (isQuitting) return;
+  serverStarting = startServer({
     port: 0,
     mock: process.env.CLAW_MOCK === '1',
     mockMode: process.env.CLAW_MOCK_MODE,
@@ -823,6 +845,9 @@ async function boot() {
     log: false,
     onSettingsChanged: () => syncPetFeatureAvailability(),
   });
+  server = await serverStarting;
+  serverStarting = null;
+  if (isQuitting) return;
   localOrigin = new URL(server.url).origin;
   appDataDir = dataDir;
   registerPetIpc();
@@ -957,27 +982,20 @@ async function boot() {
     const image = await target.webContents.capturePage();
     await writeFile(capturePath, image.toPNG());
     console.log(`[dsh-desktop-bot] captured ${capturePath} (${target === mainWindow ? 'main' : 'setup'})`);
-    await shutdown();
+    await shutdown.requestQuit();
   }
 }
 
 app.whenReady().then(boot).catch(async (error) => {
   console.error('[dsh-desktop-bot] failed to start:', error);
-  await shutdown();
+  await shutdown.requestQuit();
 });
 
 app.on('window-all-closed', () => {
-  void shutdown();
+  void shutdown.requestQuit();
 });
 
-app.on('before-quit', () => {
-  isQuitting = true;
-  stopPetDrag();
-  stopPetCursorTracking();
-  destroyTray();
-  if (server) void server.close().catch(() => {});
-  server = null;
-});
+app.on('before-quit', shutdown.beforeQuit);
 
 app.on('will-quit', () => {
   globalShortcut.unregisterAll();

@@ -41,15 +41,16 @@ export const FRAME_TYPES = Object.freeze([
   'image',
   'usage',
   'approval',
+  'host_tool_request',
   'models',
   'result',
   'protocol_error',
 ]);
 
 /** host → runtime 的全部命令类型。 */
-export const COMMAND_TYPES = Object.freeze(['execute', 'cancel', 'approval_reply', 'question_reply', 'models', 'shutdown']);
+export const COMMAND_TYPES = Object.freeze(['execute', 'cancel', 'approval_reply', 'question_reply', 'host_tool_reply', 'models', 'shutdown']);
 
-const REQUEST_SCOPED = new Set(['session', 'text', 'thinking', 'tool_call', 'tool_result', 'plan', 'progress', 'artifact', 'agents', 'question', 'image', 'usage', 'approval', 'result']);
+const REQUEST_SCOPED = new Set(['session', 'text', 'thinking', 'tool_call', 'tool_result', 'plan', 'progress', 'artifact', 'agents', 'question', 'image', 'usage', 'approval', 'host_tool_request', 'result']);
 
 function isObject(value) {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -75,6 +76,7 @@ export function buildExecute({
   attachments,
   context,
   expectExisting,
+  childNotice,
 }) {
   return {
     v: PROTOCOL_VERSION,
@@ -90,6 +92,7 @@ export function buildExecute({
     ...(attachments?.length ? { attachments } : {}),
     ...(context ? { context } : {}),
     ...(typeof expectExisting === 'boolean' ? { expect_existing: expectExisting } : {}),
+    ...(childNotice ? { child_notice: true } : {}),
   };
 }
 
@@ -161,6 +164,9 @@ function validateFrame(frame) {
       return typeof frame.content === 'string' ? null : `${frame.type} requires content`;
     case 'tool_call':
       return isNonEmptyString(frame.call_id) && isNonEmptyString(frame.name) ? null : 'tool_call requires call_id and name';
+    case 'host_tool_request':
+      return isNonEmptyString(frame.call_id) && isNonEmptyString(frame.name) && isObject(frame.arguments)
+        ? null : 'host_tool_request requires call_id, name and arguments';
     case 'tool_result':
       return isNonEmptyString(frame.call_id) ? null : 'tool_result requires call_id';
     case 'plan':

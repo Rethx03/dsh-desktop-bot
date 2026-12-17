@@ -49,6 +49,7 @@ function createUpdateController(options = {}) {
     env = process.env,
     onState = () => {},
     onDownloaded = null,
+    beforeInstall = null,
     logger = null,
   } = options;
 
@@ -254,7 +255,7 @@ function createUpdateController(options = {}) {
   /**
    * 静默安装已下载的更新并重启应用。只应在 update-downloaded 之后调用。
    */
-  function installUpdate() {
+  async function installUpdate() {
     bind();
     if (state.status !== UPDATE_STATUS.DOWNLOADED) {
       return { ok: false, error: '更新尚未下载完成' };
@@ -263,6 +264,7 @@ function createUpdateController(options = {}) {
     installRequested = true;
     setState({ status: UPDATE_STATUS.INSTALLING, error: null });
     try {
+      await beforeInstall?.();
       // NSIS: 静默安装，安装完成后强制重新启动应用。
       autoUpdater.quitAndInstall(true, true);
     } catch (error) {

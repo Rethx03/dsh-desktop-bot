@@ -38,6 +38,7 @@ export class RuntimeClient {
   #ready = null;
   #started = false;
   #closed = false;
+  #closing = null;
   #active = null;
   #listeners = new Set();
   #pendingApprovals = new Map();
@@ -61,6 +62,7 @@ export class RuntimeClient {
     handshakeTimeoutMs = 20_000,
     onApproval = null,
     onQuestion = null,
+    onHostTool = null,
     onStderr = null,
   }) {
     if (!command) throw new Error('RuntimeClient requires a command');
@@ -71,11 +73,12 @@ export class RuntimeClient {
     this.handshakeTimeoutMs = handshakeTimeoutMs;
     this.onApproval = onApproval;
     this.onQuestion = onQuestion;
+    this.onHostTool = onHostTool;
     this.onStderr = onStderr;
   }
 
   get isAlive() {
-    return this.#started && !this.#closed;
+    return this.#started && !this.#closed && !this.#closing;
   }
 
   /** 订阅 Claw 事件（已翻译）。返回退订函数。 */
@@ -190,10 +193,15 @@ export class RuntimeClient {
     }
     if (frame.type === 'protocol_error') {
       this.#emit(translate(frame));
+      if (frame.request_id) this.#finish(frame.code, frame.request_id, frame.message);
       return;
     }
 
     const active = this.#active;
+    if (frame.type === 'host_tool_request') {
+      if (active?.requestId === frame.request_id) void this.#handleHostTool(frame);
+      return;
+    }
     if (active && frame.request_id !== active.requestId) {
       // 迟到/串台的帧：丢弃，不影响当前轮。
       return;
@@ -214,6 +222,21 @@ export class RuntimeClient {
     }
     if (this.#closed) return;
     this.send(buildApprovalReply(frame.approval_id, decision));
+  }
+
+  async #handleHostTool(frame) {
+    let result;
+    try {
+      if (!this.onHostTool) throw new Error('宿主工具不可用');
+      result = await this.onHostTool(frame);
+    } catch (error) {
+      result = { ok: false, error: error.message };
+    }
+    if (this.#active?.requestId === frame.request_id) {
+      this.send({
+        v: frame.v, type: 'host_tool_reply', request_id: frame.request_id, call_id: frame.call_id, result,
+      });
+    }
   }
 
   async #handleQuestion(frame) {
@@ -260,6 +283,7 @@ export class RuntimeClient {
     attachments = null,
     context = null,
     expectExisting,
+    childNotice,
     turnTimeoutMs = 0,
   }) {
     if (!this.isAlive) throw Object.assign(new Error('runtime is not ready'), { code: ERROR_CODES.RUNTIME_EXIT });
@@ -293,17 +317,12 @@ export class RuntimeClient {
 
     if (turnTimeoutMs > 0) {
       timer = setTimeout(() => {
-        this.#emit({ kind: 'run.failed', code: ERROR_CODES.TURN_TIMEOUT, message: `turn exceeded ${turnTimeoutMs}ms`, from: 'timeout', requestId });
-        finish({
-          ok: false,
-          status: RESULT_STATUS.FAILED,
-          sessionId: null,
-          text: '',
-          stopReason: null,
-          resumeRejected: false,
-          error: { code: ERROR_CODES.TURN_TIMEOUT, message: `turn exceeded ${turnTimeoutMs}ms` },
-          events,
-        });
+        const message = `turn exceeded ${turnTimeoutMs}ms`;
+        this.#emit({ kind: 'run.failed', code: ERROR_CODES.TURN_TIMEOUT, message, from: 'timeout', requestId });
+        this.cancel(requestId);
+        // 单轮 runtime 仍可能被旧任务占用，不能让下一轮复用它。
+        void this.close();
+        this.#finish(ERROR_CODES.TURN_TIMEOUT, requestId, message);
       }, turnTimeoutMs);
     }
 
@@ -327,6 +346,7 @@ export class RuntimeClient {
       attachments,
       context,
       expectExisting,
+      childNotice,
     });
     if (!this.send(command)) {
       finish({
@@ -390,8 +410,10 @@ export class RuntimeClient {
     active.finish({
       ok: false,
       status: RESULT_STATUS.FAILED,
-      sessionId: null,
-      text: '',
+      sessionId: active.events.findLast((event) => event.kind === 'session.bound')?.sessionId ?? null,
+      text: active.events
+        .filter((event) => event.kind === 'assistant.delta' && !event.afterTurn)
+        .map((event) => event.text).join(''),
       stopReason: null,
       resumeRejected: false,
       error: { code, message },
@@ -418,7 +440,12 @@ export class RuntimeClient {
   }
 
   /** 优雅关闭：发 shutdown，等退出，必要时强杀。 */
-  async close({ timeoutMs = 3_000 } = {}) {
+  close({ timeoutMs = 3_000 } = {}) {
+    this.#closing ??= this.#shutdown(timeoutMs);
+    return this.#closing;
+  }
+
+  async #shutdown(timeoutMs) {
     if (!this.#child || this.#closed) return;
     this.send(buildShutdown());
     const child = this.#child;

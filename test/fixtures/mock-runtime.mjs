@@ -6,7 +6,8 @@
  *   normal | resume_rejected | crash | slow | approval | silent | bad_frame | no_ready
  */
 import { createInterface } from 'node:readline';
-import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
 
 const mode = process.env.MOCK_MODE ?? 'normal';
 const commandLog = process.env.MOCK_COMMAND_LOG ?? '';
@@ -19,6 +20,90 @@ let activeSessionId = null;
 let approvalResolver = null;
 let questionResolver = null;
 const cancelled = new Set();
+const hostReplies = new Map();
+
+function hostTool(requestId, name, args) {
+  const callId = `${requestId}-host-${hostReplies.size}`;
+  return new Promise((resolve, reject) => {
+    hostReplies.set(callId, (result) => result.ok ? resolve(result) : reject(new Error(result.error)));
+    write({ v: 1, type: 'host_tool_request', request_id: requestId, call_id: callId, name, arguments: args });
+  });
+}
+
+async function subBotTurn(command) {
+  const { request_id: req, session_id: session, cwd, prompt } = command;
+  const savedSession = path.join(cwd, `mock-${session}.txt`);
+  let answer;
+  if (process.env.CLAW_HOST_BOT_TOOLS === '0') {
+    if (prompt === '记住档案代号 MOSS-72') {
+      while (!existsSync(path.join(cwd, 'release-first-turn')) && !cancelled.has(req)) await sleep(25);
+      if (cancelled.has(req)) return;
+      const answers = await new Promise((resolve) => {
+        questionResolver = resolve;
+        write({
+          v: 1, type: 'question', request_id: req, ask_id: `ask-${req}`,
+          questions: [{ id: 'confirmation', question: '归入档案？', options: [{ label: '归档' }] }],
+        });
+      });
+      if (answers?.[0]?.selected?.[0] !== '归档') throw new Error('主 Bot 未回应子 Bot 的提问');
+      writeFileSync(savedSession, 'MOSS-72');
+      answer = '已记住 MOSS-72';
+    } else {
+      if (!command.expect_existing) throw new Error('续接时必须要求旧会话');
+      answer = readFileSync(savedSession, 'utf8');
+    }
+  } else if (command.child_notice) {
+    const notice = JSON.parse(prompt.slice(prompt.indexOf('\n') + 1));
+    if (notice.askId) {
+      await expectHostError(req, 'bot_child_answer', {
+        ask_id: notice.askId, answers: [{ id: 'confirmation', selected: ['未知选项'] }],
+      }, '问题 ID 或选项无效');
+      await hostTool(req, 'bot_child_answer', {
+        ask_id: notice.askId, answers: [{ id: 'confirmation', selected: ['归档'] }],
+      });
+      answer = '已回答档案员的问题';
+    } else if (notice.reply === '已记住 MOSS-72') {
+      await hostTool(req, 'bot_child_send', { bot_id: notice.botId, message: '刚才的档案代号是什么？' });
+      answer = '已追问';
+    } else {
+      const reportCount = Number(readFileSync(path.join(cwd, 'report-count'), 'utf8'));
+      writeFileSync(path.join(cwd, 'report-count'), String(reportCount + 1));
+      if (reportCount === 0) await hostTool(req, 'bot_child_manage', { action: 'sleep', bot_id: notice.botId });
+      answer = `收到子 Bot 回复：${notice.reply}`;
+    }
+  } else if (prompt === '创建档案员') {
+    const { botId } = await hostTool(req, 'bot_child_create', { name: '档案员', role: '整理档案', color: 'green', shape: 'leaf' });
+    await hostTool(req, 'bot_child_send', { bot_id: botId, message: '记住档案代号 MOSS-72' });
+    answer = '已经委派，继续主 Bot 的工作。';
+  } else if (prompt === '检查宿主错误') {
+    await expectHostError(req, 'bot_child_send', { bot_id: 'missing', message: '任务' }, '子 Bot 不存在');
+    await expectHostError(req, 'bot_child_create', { name: '坏颜色', role: '测试', color: 'unknown' }, '未知的子 Bot 颜色');
+    const { bots } = await hostTool(req, 'bot_child_manage', { action: 'list' });
+    await expectHostError(req, 'bot_child_send', { bot_id: bots[0].id, message: '任务' }, '请先唤醒子 Bot');
+    answer = '宿主错误已正确返回。';
+  } else if (prompt === '归档档案员') {
+    const { bots } = await hostTool(req, 'bot_child_manage', { action: 'list' });
+    await hostTool(req, 'bot_child_manage', { action: 'archive', bot_id: bots[0].id });
+    answer = '已归档档案员。';
+  } else {
+    const { bots } = await hostTool(req, 'bot_child_manage', { action: 'list' });
+    await hostTool(req, 'bot_child_manage', { action: 'wake', bot_id: bots[0].id });
+    await hostTool(req, 'bot_child_send', { bot_id: bots[0].id, message: '重启后档案代号是什么？' });
+    answer = '已唤醒原来的档案员。';
+  }
+  write({ v: 1, type: 'text', request_id: req, content: answer });
+  sendResult(req, session, 'completed', { output: answer, stop_reason: 'completed' });
+}
+
+async function expectHostError(requestId, name, args, expected) {
+  try {
+    await hostTool(requestId, name, args);
+  } catch (error) {
+    if (!error.message.includes(expected)) throw error;
+    return;
+  }
+  throw new Error(`宿主错误未返回：${expected}`);
+}
 
 function sendResult(requestId, sessionId, status, extra = {}) {
   write({ v: 1, type: 'result', request_id: requestId, status, session_id: sessionId, ...extra });
@@ -33,6 +118,10 @@ async function runTurn(command) {
 
   try {
     const resumed = String(sessionId).includes('resume');
+    if (mode === 'reject_execute') {
+      write({ v: 1, type: 'protocol_error', request_id: requestId, code: 'CLAW_BUSY', message: 'runtime is busy' });
+      return;
+    }
     // fail_before_session_once：第一轮在发 session 帧前直接返回失败，
     // 用来验证「没建立过 DSH 会话的失败轮次」下一轮仍允许新建。
     if (mode === 'fail_before_session_once') {
@@ -46,6 +135,45 @@ async function runTurn(command) {
       }
     }
     write({ v: 1, type: 'session', request_id: requestId, session_id: sessionId, resumed });
+
+    if (mode === 'sub_bots_shutdown' || mode === 'sub_bots_approval') {
+      if (command.child_notice) {
+        sendResult(requestId, sessionId, 'completed', { output: '收到结果' });
+        return;
+      }
+      if (process.env.CLAW_HOST_BOT_TOOLS === '1') {
+        const { botId } = await hostTool(requestId, 'bot_child_create', { name: '档案员', role: '整理档案' });
+        await hostTool(requestId, 'bot_child_send', { bot_id: botId, message: '处理档案' });
+      } else if (mode === 'sub_bots_approval') {
+        const decision = await new Promise((resolve) => {
+          approvalResolver = resolve;
+          write({ v: 1, type: 'approval', request_id: requestId, approval_id: 'child-approval', tool: 'write', summary: '写入档案' });
+        });
+        sendResult(requestId, sessionId, decision === 'deny' ? 'failed' : 'completed', { output: decision });
+        return;
+      }
+      if (mode === 'sub_bots_shutdown') {
+        write({ v: 1, type: 'text', request_id: requestId, content: '正在处理' });
+        await new Promise(() => {});
+        return;
+      }
+      sendResult(requestId, sessionId, 'completed', { output: '已委派' });
+      return;
+    }
+
+    if (mode === 'sub_bots') {
+      try {
+        await subBotTurn(command);
+      } catch (error) {
+        sendResult(requestId, sessionId, 'failed', { error: { code: 'MOCK_SUB_BOT', message: error.message } });
+      }
+      return;
+    }
+    if (mode === 'timeout_once' && command.prompt === '模拟超时') {
+      write({ v: 1, type: 'text', request_id: requestId, content: '超时前已输出一部分' });
+      await sleep(10_000);
+      return;
+    }
 
     // crash_once：每个 marker 文件只崩一次；用于验证「崩溃 → 重启 → resume」。
     if (mode === 'crash_once') {
@@ -384,6 +512,7 @@ rl.on('line', (line) => {
       void runTurn(command);
       return;
     case 'cancel':
+      if (mode === 'sub_bots_shutdown') return;
       if (activeRequest === command.request_id) {
         cancelled.add(command.request_id);
         sendResult(command.request_id, activeSessionId, 'cancelled', { stop_reason: 'aborted' });
@@ -399,6 +528,12 @@ rl.on('line', (line) => {
       questionResolver?.(command.answers ?? null);
       questionResolver = null;
       return;
+    case 'host_tool_reply': {
+      const reply = hostReplies.get(command.call_id);
+      hostReplies.delete(command.call_id);
+      reply?.(command.result);
+      return;
+    }
     case 'models':
       write({
         v: 1,
@@ -413,6 +548,7 @@ rl.on('line', (line) => {
       });
       return;
     case 'shutdown':
+      if (mode === 'sub_bots_shutdown') return;
       process.exit(0);
       return;
     default:

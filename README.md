@@ -10,7 +10,6 @@
     <img src="https://img.shields.io/badge/version-0.1.5-10a37f?style=flat-square" alt="version 0.1.5" />
     <img src="https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-4b5563?style=flat-square" alt="Windows 10/11 x64" />
     <img src="https://img.shields.io/badge/node-%3E%3D22-4b5563?style=flat-square" alt="Node.js >= 22" />
-    <img src="https://img.shields.io/badge/tests-251%20passing-10a37f?style=flat-square" alt="251 tests passing" />
   </p>
 </div>
 
@@ -46,7 +45,8 @@ DSH Desktop Bot 把 DSH 当执行引擎：Bot 核心（`src/core`）通过一条
 | --- | --- |
 | 首次启动引导 | 独立窗口，三步（运行环境 / 工作区 / 偏好设置）完成配置；完成前不启动 runtime |
 | 一键配置运行环境 | 调用本机 DSH CLI 新建专用 profile（默认 `clawdev`）并安装 runtime，不动其他 profile |
-| 对话工作台 | 单会话消息流：计划、进度、工具、产物、子代理、本轮总结卡片；流式 Markdown；输入框自动增高（最多 5 行） |
+| 对话工作台 | 主 Bot 对话支持计划、进度、工具、产物、本轮总结卡片和流式 Markdown；输入框自动增高（最多 5 行） |
+| 子 Bot 工作台 | 主 Bot 异步委派到独立 DSH 会话，可多轮追问、睡眠、唤醒和归档。左侧选择子 Bot 可旁观对话，主会话用折叠卡显示回调，并提示子 Bot 待审批 |
 | 桌宠模式 | 最小化 / 关闭工作区后窗口最小化到任务栏并置顶显示 Bot；待机视线跟随整个屏幕的鼠标；单击触发戳一下、拖动移动；工作台通过任务栏、托盘或右键菜单打开；回复组件只显示一行摘要，最终汇总回答 3 秒后自动消失；可在设置 → 常规关闭（关闭后不创建桌宠 / 托盘 / 全局输入，关闭工作台直接退出） |
 | 全局输入与喂文件 | `Ctrl+Shift+Space` 打开全局输入框；拖文件到 Bot 身上待命（最多叠放展示 3 个，悬停可查看全部并移除），发送需求时才随消息处理 |
 | 审批与追问 | DSH 的 `approval/request` 与 `userQuestions` 经协议帧到宿主，UI 出卡片，决策回传 |
@@ -131,7 +131,7 @@ npm run ui:start       # 浏览器打开 http://127.0.0.1:8787
 ### 4. 测试
 
 ```powershell
-npm test               # 251 项：单元 + 集成（mock runtime + runtime/ 契约单测）
+npm test               # 单元 + 集成（mock runtime + runtime/ 契约单测）
 npm run test:unit      # 只跑单元测试
 npm run e2e:core       # 真实模型：走 ClawCore 门面的两轮对话
 npm run e2e:approval   # 真实模型：审批链路（--decision allow|allow_session|deny）
@@ -211,6 +211,8 @@ UI 只订阅 Claw 事件词表；核心额外产出 `turn.started`、`turn.ended
 ### 附件与本机数据
 
 - 附件落盘在数据目录的 `uploads/`，由 `app/server.mjs` 的 `/api/uploads/<file>` 回读；消息区预览与历史回放都走这个 URL，`turn.started.attachments[]` 里带 `url`。
+- 「设置 → 关于 → 未引用的附件」可以检查并清理超过 24 小时、主 Bot 和子 Bot 历史均无引用的上传文件。确认后执行清理。
+- 任务通知完整落盘后，调度账本可以去掉重复的回复和已有会话记录的委派原文。对话事件继续保留供回放。
 - 应用图标：源图 `build/icon-source.png`，由 `python scripts/make-icon.py` 生成 `build/icon.ico`（多尺寸）、`build/icon.png` 与 `app/public/icon.png`。
 
 ## 记忆、上下文与 Episode
@@ -280,7 +282,7 @@ npm run package:win:all    # 两者都构建
 
 | 层 | 命令 | 说明 |
 | --- | --- | --- |
-| 单元 + 集成 | `npm test` | 251 项，不花钱、不碰真实用户目录；集成跑在 mock runtime 上，`runtime/` 的命令路由、取消与 resume 契约另有单测 |
+| 单元 + 集成 | `npm test` | 使用隔离数据和模拟 runtime，包含退出、异常中断恢复、宿主工具失败、审批和异步回调 |
 | 核心 e2e | `npm run e2e:core` | 真实模型，走 UI 会用的 `ClawCore` 门面 |
 | 审批 e2e | `npm run e2e:approval` | 真实模型，验证审批帧到宿主、决策能回传 |
 | 传输层 e2e | `npm run e2e` | 真实模型，新会话 + 续接各一轮 |
@@ -300,7 +302,8 @@ npm run package:win:all    # 两者都构建
 
 | 边界 | 现状 |
 | --- | --- |
-| 并发 | 单进程单轮，第二个 `execute` 回 `CLAW_BUSY`；核心用队列串行化，UI 是单会话 |
+| 并发 | 每个 runtime 同时执行一轮。主 Bot 与最多两个正在工作的子 Bot 并行，主 Bot 空闲后逐条处理回调 |
+| 历史保留 | 对话事件日志达到 8 MiB 后开始新分段。对话和仍被引用的附件保留供完整回放，暂无自动过期 |
 | 本地 API 认证 | 无调用方认证。只接受回环 `Host`、带 `Origin` 的请求必须同源；共享机器上其他本地进程仍可调用 `/api/*` |
 | 「自动执行」语义 | 当前映射到 DSH `approval_policy=never`，即自动拒绝需要审批的操作，而不是自动放行 |
 | 代码签名 | 默认构建未签名，Windows SmartScreen 可能提示；Release workflow 支持配置 `CSC_LINK` / `CSC_KEY_PASSWORD` 后对 exe 与 Setup 签名 |
@@ -308,7 +311,7 @@ npm run package:win:all    # 两者都构建
 | 自动更新 | 仅 Setup 安装版支持；当前 public 仓库可直接读取 GitHub Releases，无需额外配置（private fork / 内部镜像可用只读 `GH_TOKEN` 或 `CLAW_UPDATE_URL`）；未签名更新因缺少 publisherName 不做签名校验；检查失败会在「设置 → 关于」显示并允许重试 |
 | 桌宠与待命文件 | 待命文件只保存在桌宠窗口内存里，退出应用即丢失；全局快捷键被其他程序占用时无法注册（仅在主进程日志提示）；桌宠窗口只有形象和回复区接收鼠标，其余透明区域点击穿透 |
 | vendor 许可 | `vendor/blobmark-0.4.0.tgz` 元数据为 `UNLICENSED`，公开或再分发前需确认；`claw-messages` 为 MIT |
-| 其他低优先级项 | 事件追加失败被核心吞掉；after-turn 观察文本会进入 episode 摘要；首次轮转失败后已存 handoff 不会重放；`scripts/install-profile.mjs` 的 profile 参数未校验；「记住…」可保存明文凭据；请求体无上限；未加 CSP |
+| 其他低优先级项 | 事件追加失败会记录日志，运行会继续；after-turn 观察文本会进入 episode 摘要；首次轮转失败后已存 handoff 不会重放；`scripts/install-profile.mjs` 的 profile 参数未校验；「记住…」可保存明文凭据；请求体无上限；未加 CSP |
 
 完整清单与建议见 [docs/test-rounds/round-21.md](docs/test-rounds/round-21.md) §5。
 
