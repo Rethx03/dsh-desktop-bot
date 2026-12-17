@@ -47,8 +47,10 @@ export class ClawCore {
   #store;
   #clientFactory;
   #client = null;
+  #startPromise = null;
   #onApproval;
   #onQuestion;
+  #onHostTool;
   #approvalTimeoutMs;
   #turnTimeoutMs;
   #selfFeedback;
@@ -62,6 +64,7 @@ export class ClawCore {
   #pendingApprovals = new Map();
   #pendingQuestions = new Map();
   #closed = false;
+  #closePromise = null;
   #maintenance = false;
 
   constructor({
@@ -70,6 +73,7 @@ export class ClawCore {
     clientFactory,
     onApproval = null,
     onQuestion = null,
+    onHostTool = null,
     approvalTimeoutMs = 300_000,
     turnTimeoutMs = 600_000,
     selfFeedback = null,
@@ -84,6 +88,7 @@ export class ClawCore {
     this.#clientFactory = clientFactory;
     this.#onApproval = onApproval;
     this.#onQuestion = onQuestion;
+    this.#onHostTool = onHostTool;
     this.#approvalTimeoutMs = approvalTimeoutMs;
     this.#turnTimeoutMs = turnTimeoutMs;
     this.#selfFeedback = {
@@ -116,6 +121,7 @@ export class ClawCore {
           ...launch,
           onApproval: handlers.onApproval,
           onQuestion: handlers.onQuestion,
+          onHostTool: handlers.onHostTool,
           onStderr: process.env.CLAW_DEBUG_RUNTIME
             ? (line) => process.stderr.write(`[runtime] ${String(line).trimEnd()}\n`)
             : null,
@@ -147,9 +153,27 @@ export class ClawCore {
   async start() {
     if (this.#closed) throw coreError(CORE_ERRORS.CLOSED, 'core is closed');
     if (this.#client?.isAlive) return this.#client;
+    const pending = this.#startPromise ??= this.#startRuntime();
+    try {
+      return await pending;
+    } finally {
+      if (this.#startPromise === pending) this.#startPromise = null;
+    }
+  }
+
+  async #startRuntime() {
+    if (this.#client) await this.#client.close();
+    if (this.#closed) throw coreError(CORE_ERRORS.CLOSED, 'core is closed');
     const client = this.#clientFactory({
       onApproval: (frame) => this.#handleApproval(frame),
       onQuestion: (frame) => this.#handleQuestion(frame),
+      onHostTool: (frame) => {
+        const job = this.#active;
+        if (!job || job.requestId !== frame.request_id || job.cancelRequested || job.ended || !this.#onHostTool) {
+          throw new Error('当前轮次无法调用宿主工具');
+        }
+        return this.#onHostTool(frame, this.#store.getConversation(job.conversationId));
+      },
     });
     client.onEvent((event) => this.#onClientEvent(event));
     this.#client = client;
@@ -166,9 +190,18 @@ export class ClawCore {
     return this.start();
   }
 
-  async close() {
-    if (this.#closed) return;
+  close() {
+    this.#closePromise ??= this.#shutdown();
+    return this.#closePromise;
+  }
+
+  async #shutdown() {
     this.#closed = true;
+    const active = this.#active;
+    if (active && !active.ended) {
+      active.shutdownRequested = true;
+      this.cancel(active.conversationId);
+    }
     for (const entry of this.#pendingApprovals.values()) entry.settle('deny');
     this.#pendingApprovals.clear();
     for (const entry of this.#pendingQuestions.values()) entry.settle(null);
@@ -179,8 +212,12 @@ export class ClawCore {
       // 不能用 reject 留下无人处理的 Promise rejection。
       job.resolve(failedOutcome('cancelled', null, coreError(CORE_ERRORS.CLOSED, 'core closed before the turn started')));
     }
-    this.#active = null;
-    if (this.#client) await this.#client.close().catch(() => {});
+    try {
+      await this.#client?.close();
+    } finally {
+      await active?.done;
+      await this.#persistChain;
+    }
   }
 
   /** 模型目录：UI 的模型选择器用。 */
@@ -218,7 +255,7 @@ export class ClawCore {
 
   /** 该会话的完整轮次视图（UI 重开时用）。 */
   async transcript(conversationId) {
-    const events = await this.#store.readEvents(conversationId);
+    const events = await this.events(conversationId);
     return buildTranscript(events);
   }
 
@@ -229,6 +266,7 @@ export class ClawCore {
 
   /** 原始事件流（UI 重放与调试用）。 */
   async events(conversationId) {
+    await this.#persistChain;
     return this.#store.readEvents(conversationId);
   }
 
@@ -310,6 +348,9 @@ export class ClawCore {
     approvalPolicy = null,
     attachments = null,
     newEpisode = false,
+    sourceTaskId = null,
+    childNotice = false,
+    childNoticeDetails = null,
   } = {}) {
     if (this.#closed) throw coreError(CORE_ERRORS.CLOSED, 'core is closed');
     if (this.#maintenance) {
@@ -341,6 +382,9 @@ export class ClawCore {
       approvalPolicy,
       attachments: hasAttachments ? attachments : null,
       newEpisode: newEpisode === true,
+      sourceTaskId,
+      childNotice,
+      childNoticeDetails,
       resolve,
     });
     this.#pump();
@@ -366,6 +410,7 @@ export class ClawCore {
         error: null,
         resumeRejected: false,
         afterTurn: null,
+        ...(job.childNotice ? { childNotice: true } : {}),
       };
       void this.#persist(conversationId, ended);
       this.#emit(ended);
@@ -436,9 +481,10 @@ export class ClawCore {
    * 一旦 turn.ended 先落、tool.finished 后落，回放时就会丢事件。
    */
   #persist(conversationId, event) {
+    event.eventId ??= randomUUID();
     this.#persistChain = this.#persistChain
       .then(() => this.#store.appendEvent(conversationId, event))
-      .catch(() => {});
+      .catch((error) => console.error('会话事件写入失败', conversationId, event.kind, error));
     return this.#persistChain;
   }
 
@@ -576,7 +622,7 @@ export class ClawCore {
     const job = this.#queue.shift();
     if (!job) return;
     this.#active = job;
-    void this.#run(job)
+    job.done = this.#run(job)
       .then((outcome) => {
         // 先释放 active，再结算：否则调用方在 result 上恢复时
         // 仍会看到「本会话有一个正在跑的轮次」。
@@ -587,7 +633,10 @@ export class ClawCore {
         this.#active = null;
         job.resolve({ ...failedOutcome('failed', null, { code: error.code ?? 'CLAW_CORE_ERROR', message: error.message }) });
       })
-      .finally(() => this.#pump());
+      .finally(() => {
+        this.#pump();
+        if (!this.isBusy && !this.#closed) this.#emit({ kind: 'core.idle' });
+      });
   }
 
   async #run(job) {
@@ -711,6 +760,9 @@ export class ClawCore {
         ...(rotatedFrom ? { handoffFrom: rotatedFrom.id } : {}),
         contextManifest: contextPack.manifest,
         prompt,
+        ...(job.sourceTaskId ? { sourceTaskId: job.sourceTaskId } : {}),
+        ...(job.childNotice ? { childNotice: true } : {}),
+        ...(job.childNoticeDetails ? { childNoticeDetails: job.childNoticeDetails } : {}),
         ...(job.attachments
           ? {
               attachments: job.attachments.map((item) => ({
@@ -724,10 +776,12 @@ export class ClawCore {
       };
       await this.#persist(conversationId, started);
       this.#emit(started);
+      if (job.shutdownRequested) throw coreError(CORE_ERRORS.CLOSED, '应用正在关闭');
 
       const execArgs = {
         sessionId,
         prompt,
+        childNotice: job.childNotice,
         cwd: conversation.cwd,
         model: job.model,
         reasoningEffort: job.reasoningEffort,
@@ -748,7 +802,7 @@ export class ClawCore {
 
       // runtime 在握手后立刻退出（stdin 已关闭）时，这一轮其实没开始：
       // 重启 runtime 再发一次，而不是把「进程挂了」丢给用户。
-      if (shouldRetryRuntimeExit(outcome)) {
+      if (!this.#closed && shouldRetryRuntimeExit(outcome)) {
         await this.restart();
         handle = this.#client.execute(execArgs);
         job.requestId = handle.requestId;
@@ -756,6 +810,10 @@ export class ClawCore {
         outcome = await handle.result;
       }
       job.requestId = null;
+      if (job.shutdownRequested && outcome.status !== 'cancelled') {
+        outcome = { ...outcome, status: 'cancelled', ok: false, error: null, stopReason: 'aborted', resumeRejected: false };
+      }
+      job.ended = true;
 
       const sessionEstablished = Array.isArray(outcome.events) &&
         outcome.events.some((event) => event.kind === 'session.bound');
@@ -776,8 +834,6 @@ export class ClawCore {
         this.#emit(summary);
       }
 
-      // 结果已经产生：之后的记忆/收尾落盘不应再让「停止」命中已完成的一轮。
-      job.ended = true;
       const ended = {
         kind: 'turn.ended',
         turnId,
@@ -791,6 +847,8 @@ export class ClawCore {
         error: outcome.error,
         resumeRejected: outcome.resumeRejected,
         afterTurn: outcome.afterTurn ?? null,
+        ...(job.childNotice ? { childNotice: true } : {}),
+        ...(job.sourceTaskId ? { sourceTaskId: job.sourceTaskId } : {}),
       };
       await this.#persist(conversationId, ended);
       this.#emit(ended);
@@ -858,21 +916,24 @@ export class ClawCore {
       };
     } catch (error) {
       job.ended = true;
+      const status = job.shutdownRequested ? 'cancelled' : 'failed';
       const ended = {
         kind: 'turn.ended',
         turnId,
         conversationId,
         ...(episode?.id ? { episodeId: episode.id } : {}),
-        status: 'failed',
+        status,
         ok: false,
         text: '',
-        error: { code: error.code ?? 'CLAW_CORE_ERROR', message: error.message },
+        error: status === 'cancelled' ? null : { code: error.code ?? 'CLAW_CORE_ERROR', message: error.message },
         resumeRejected: false,
+        ...(job.childNotice ? { childNotice: true } : {}),
+        ...(job.sourceTaskId ? { sourceTaskId: job.sourceTaskId } : {}),
       };
       await this.#persist(conversationId, ended);
       this.#emit(ended);
-      await this.#store.patchConversation(conversationId, { state: 'failed' }).catch(() => {});
-      return { ...failedOutcome('failed', null, ended.error), turnId, conversationId };
+      await this.#store.patchConversation(conversationId, { state: status === 'cancelled' ? 'idle' : 'failed' }).catch(() => {});
+      return { ...failedOutcome(status, null, ended.error), turnId, conversationId };
     }
   }
 }

@@ -26,6 +26,19 @@ function messageAttachments(attachments) {
   }));
 }
 
+function childNoticeDetails(event) {
+  if (event.childNoticeDetails != null) return event.childNoticeDetails;
+  // 旧回调只保存了宿主提示和换行后的 JSON。
+  const prompt = String(event.prompt ?? '');
+  const newline = prompt.indexOf('\n');
+  if (newline < 0) return {};
+  try {
+    return JSON.parse(prompt.slice(newline + 1)) ?? {};
+  } catch {
+    return {};
+  }
+}
+
 /** 重置内部计数（测试用）。 */
 export function resetIds() {
   seq = 0;
@@ -34,12 +47,14 @@ export function resetIds() {
 export class ChatModel {
   #messages = [];
   #openText = null;
+  #turnReply = [];
   #openThinking = null;
   #toolById = new Map();
   #askById = new Map();
   #questionById = new Map();
   #agentsId = null;
   #failureId = null;
+  #automaticTurn = false;
 
   get messages() {
     return this.#messages;
@@ -57,9 +72,23 @@ export class ChatModel {
     switch (event.kind) {
       case 'turn.started':
         this.#openText = null;
+        this.#turnReply = [];
         this.#openThinking = null;
         this.#agentsId = null;
         this.#failureId = null;
+        this.#automaticTurn = event.childNotice === true;
+        if (event.childNotice === true) {
+          const { botId, name, status, reply, error, questions, taskId } = childNoticeDetails(event);
+          const message = {
+            id: nextId('child-notice'), kind: 'child-notice', botId, name,
+            status: Array.isArray(questions) ? 'question' : status,
+            reply, error, questions,
+            // 旧版只把提交给模型的前 24,000 字符放进通知，完整回复在子 Bot 会话。
+            ...(!event.childNoticeDetails && reply?.length === 24_000 && botId && taskId ? { fullReplyTaskId: taskId } : {}),
+          };
+          this.#messages.push(message);
+          return [{ op: 'append', message }];
+        }
         {
           const attachments = Array.isArray(event.attachments) ? event.attachments : [];
           // 附件跟输入框里一样显示在用户消息气泡内（claw-messages 的 atts）：
@@ -93,7 +122,7 @@ export class ChatModel {
       }
 
       case 'assistant.delta': {
-        if (event.afterTurn === true) return [];
+        if (event.afterTurn === true || !event.text) return [];
         const actions = [];
         if (this.#openThinking) {
           this.#finishMessage(this.#openThinking);
@@ -103,6 +132,7 @@ export class ChatModel {
         if (!this.#openText) {
           const message = { id: nextId('bot'), kind: 'text', role: 'bot', text: '' };
           this.#messages.push(message);
+          this.#turnReply.push(message);
           this.#openText = message.id;
           actions.push({ op: 'append', message });
         }
@@ -271,6 +301,15 @@ export class ChatModel {
 
       case 'turn.ended': {
         const actions = this.#closeOpen();
+        actions.push(...this.#reconcileReply(event.text));
+        if (event.status === 'completed' && event.stopReason === 'max-tokens') {
+          const notice = {
+            id: nextId('notice'), kind: 'notice', title: '回复达到输出上限',
+            detail: '已保留本轮生成的内容。', tone: 'warn',
+          };
+          this.#messages.push(notice);
+          actions.push({ op: 'append', message: notice });
+        }
         if (event.status !== 'completed') {
           // 轮次没收尾，不该还有卡片停在「进行中 / 等确认」：
           // 工具卡收成已取消；被停掉时还挂着的审批就地收成已拒绝，别留一排点不动的按钮。
@@ -294,10 +333,12 @@ export class ChatModel {
           }
         }
         if (event.status !== 'completed' && !event.resumeRejected) {
+          const retry = !this.#automaticTurn && event.childNotice !== true && event.status !== 'cancelled'
+            ? ['重试'] : undefined;
           const failure = this.#failureId ? this.#messages.find((item) => item.id === this.#failureId) : null;
           if (failure) {
             // 这一轮确实失败了：给已经那张「运行出错」补上重试，不再追加一张同义卡。
-            Object.assign(failure, { tone: 'fail', actions: ['重试'] });
+            Object.assign(failure, { tone: 'fail', actions: retry });
             actions.push({ op: 'update', id: failure.id });
           } else {
             const notice = {
@@ -306,7 +347,7 @@ export class ChatModel {
               title: event.status === 'cancelled' ? '已停止' : '这一轮没有完成',
               detail: event.error?.message ?? event.error?.code ?? '',
               tone: event.status === 'cancelled' ? 'warn' : 'fail',
-              actions: event.status === 'cancelled' ? undefined : ['重试'],
+              actions: retry,
             };
             this.#messages.push(notice);
             actions.push({ op: 'append', message: notice });
@@ -351,6 +392,36 @@ export class ChatModel {
   #pushText(id, text) {
     const message = this.#messages.find((item) => item.id === id);
     if (message) message.text = `${message.text ?? ''}${text}`;
+  }
+
+  #reconcileReply(text) {
+    // 旧事件或断线失败可能没有完整原文，保留已经收到的流式内容。
+    if (typeof text !== 'string' || !text || this.#turnReply.map((message) => message.text).join('') === text) return [];
+    if (this.#turnReply.length === 0) {
+      const message = { id: nextId('bot'), kind: 'text', role: 'bot', text };
+      this.#messages.push(message);
+      return [{ op: 'append', message }, { op: 'finish', id: message.id }];
+    }
+
+    // 早于工具调用的回复片段只要与最终原文吻合，就留在原来的位置。
+    let offset = 0;
+    let index = 0;
+    while (index < this.#turnReply.length - 1 && text.startsWith(this.#turnReply[index].text, offset)) {
+      offset += this.#turnReply[index].text.length;
+      index += 1;
+    }
+    const actions = [];
+    const suffix = text.slice(offset);
+    if (suffix) {
+      const message = this.#turnReply[index];
+      message.text = suffix;
+      actions.push({ op: 'update', id: message.id });
+      index += 1;
+    }
+    const removed = new Set(this.#turnReply.splice(index).map((message) => message.id));
+    this.#messages = this.#messages.filter((message) => !removed.has(message.id));
+    for (const id of removed) actions.push({ op: 'remove', id });
+    return actions;
   }
 
   #finishMessage(id) {

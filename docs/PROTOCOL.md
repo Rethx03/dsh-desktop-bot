@@ -16,6 +16,7 @@ Claw 核心与 `claw-runtime`（跑在 DSH profile 里的插件）之间唯一�
 | `thinking` | `request_id, content` | 推理增量 |
 | `tool_call` | `request_id, call_id, name, arguments` | arguments 是 JSON **字符串**（与 DSH 一致） |
 | `tool_result` | `request_id, call_id, name, output, is_error` | 工具结束 |
+| `host_tool_request` | `request_id, call_id, name, arguments` | 主 Bot 的产品工具向宿主发起调用，arguments 为对象 |
 | `plan` | `request_id, title, steps[]{text,state}` | todo 类工具首次出现，渲染成计划卡 |
 | `progress` | `request_id, title, steps[]{text,state}` | 同一轮后续的 todo 更新 |
 | `artifact` | `request_id, path, name, action` | write/edit 成功后产出的文件 |
@@ -41,10 +42,13 @@ Claw 核心与 `claw-runtime`（跑在 DSH profile 里的插件）之间唯一�
 | `cancel` | `v, type, request_id` | 中止当前 DSH 回合（映射为 `agent.cancel({ kind: 'user' })`），只中止模型推进，不回滚已执行工具；回合启动前到达的 cancel 会直接让本轮以 `cancelled` 结束 |
 | `approval_reply` | `v, type, approval_id, decision` | `allow ∈ allow / allow_session / deny` |
 | `question_reply` | `v, type, ask_id, answers[]{id, selected[], custom?}或 null` | 同一批里的每个问题都应带一条 `{id, selected[], custom?}`；跳过某题为 `{id, selected: []}`。null 表示整批未回答，runtime 交给下一个应答者 |
+| `host_tool_reply` | `v, type, request_id, call_id, result` | 原调用的宿主结果，runtime 按轮次与调用 ID 匹配 |
 | `models` | `v, type` | 请求模型目录 |
 | `shutdown` | `v, type` | 优雅退出 |
 
 ### 2.1 上下文包（可选）
+
+`execute.child_notice: true` 将输入标记为来自子 Bot 的通知。宿主通过该轮向主 Bot 投递任务结果或待回答的提问。
 
 `execute.context` 是 Claw 注入 DSH 的上下文，不改变会话归属：
 

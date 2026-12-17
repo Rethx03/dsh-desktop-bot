@@ -171,9 +171,42 @@ body {
   pointer-events: none;
 }
 
-.avatar { display: flex; align-items: center; justify-content: center; width: 132px; height: 132px; margin: 0 auto 10px; }
+.avatar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 132px;
+  height: 132px;
+  margin: 0 auto 10px;
+  padding: 0;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  cursor: pointer;
+}
+.avatar:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 
 .rail-foot { margin-top: auto; }
+
+.sub-bot-list { position: relative; min-height: 0; margin-inline: 5px; overflow-y: auto; padding-bottom: 12px; }
+.sub-bot-list .rail-item { justify-content: flex-start; gap: 5px; height: 42px; padding-inline: 3px; text-align: left; }
+.rail-item[aria-current="true"] { color: var(--text); background: var(--fill); }
+.sub-bot-mark { flex: none; width: 34px; height: 34px; }
+.sub-bot-meta { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.sub-bot-meta strong { font-weight: 550; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.sub-bot-meta small, .sub-bot-header span, .sub-bot-author { color: var(--muted); font-size: 11px; }
+.sub-bot-list [data-status='approval'] small { color: var(--warn); }
+.sub-bot-approvals { display: flex; flex-wrap: wrap; gap: 6px; padding: 6px 24px; border-bottom: 1px solid var(--divider); }
+.sub-bot-approvals button {
+  padding: 5px 9px; border: 1px solid var(--line-strong); border-radius: var(--r-ctl);
+  background: var(--fill); color: var(--warn); font: inherit; cursor: pointer;
+}
+.sub-bot-approvals button:hover { background: var(--fill-strong); }
+.sub-bot-approvals button:focus-visible { outline: 2px solid var(--accent); }
+.sub-bot-header { display: flex; align-items: baseline; gap: 10px; padding: 10px 24px; border-bottom: 1px solid var(--divider); }
+.sub-bot-author { margin: 2px 0 4px; }
+.sub-bot-author--sender { text-align: right; }
+.stream-inner > .sub-bot-author + .cm-msg--user { margin-top: 0; }
 
 .rail-item {
   display: flex;
@@ -219,6 +252,48 @@ body {
 .stream-inner > .cm-msg--user { max-width: 76%; }
 /* 新一轮从用户消息开始：给它多留一口气 */
 .stream-inner > .cm-msg--user:not(:first-child) { margin-top: 10px; }
+
+.child-notice {
+  align-self: flex-start;
+  width: min(100%, 520px);
+  margin: 4px 0;
+  border: 1px solid var(--line-strong);
+  border-radius: 12px;
+  background: var(--card);
+  color: var(--value);
+}
+.child-notice-header { display: flex; align-items: center; gap: 4px; padding: 4px 6px; }
+.child-notice .child-notice-toggle,
+.child-notice .child-notice-jump {
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+.child-notice .child-notice-toggle {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 7px 6px;
+  text-align: left;
+}
+.child-notice-toggle strong { overflow: hidden; color: var(--text); text-overflow: ellipsis; white-space: nowrap; }
+.child-notice-status { flex: none; font-size: 12px; }
+.child-notice[data-status='completed'] .child-notice-status { color: var(--accent-bright); }
+.child-notice[data-status='question'] .child-notice-status,
+.child-notice[data-status='interrupted'] .child-notice-status { color: var(--warn); }
+.child-notice[data-status='failed'] .child-notice-status { color: var(--danger); }
+.child-notice .child-notice-jump { flex: none; padding: 7px 8px; font-size: 12px; }
+.child-notice .child-notice-toggle:hover,
+.child-notice .child-notice-jump:hover { background: var(--fill); color: var(--text); }
+.child-notice-chevron { display: flex; flex: none; transform: rotate(-90deg); }
+.child-notice-toggle[aria-expanded='true'] .child-notice-chevron { transform: none; }
+.child-notice-body { border-top: 1px solid var(--line); padding: 12px; overflow-wrap: anywhere; }
+.child-notice-body > ul { margin: 0; padding-inline-start: 20px; white-space: pre-line; }
+.child-notice-body > p { margin: 0 0 6px; color: var(--muted); }
 /* 图片消息固定高度上限：等比缩放到 200px 高，宽度按比例（不放大原图） */
 .stream-inner .cm-msg-image img {
   max-height: 200px;
@@ -1110,6 +1185,13 @@ code {
 /* 子代理行没有选中动作，别做成可点的样子 */
 .cm-agent { cursor: default; }
 .cm-agent:hover { background: transparent; }
+
+/* 总结卡：库里 head / stats / files 都是「上边距 + 0 下边距」，只有动作按钮区自带下内边距。
+   没有文件清单也没有按钮时，最后一行文字会直接贴到卡片下边框。
+   所以让「谁收尾谁留白」：最后一个区块自己补 12px，底部节奏和顶部 10px 对称。 */
+.cm-summary-head:last-child,
+.cm-summary-stats:last-child { padding-bottom: 12px; }
+.cm-summary-files:last-child { margin-bottom: 12px; }
 
 /* ---------------- 过程折叠栏 ---------------- */
 

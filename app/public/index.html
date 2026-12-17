@@ -26,7 +26,8 @@
 
   <div class="workspace">
     <aside class="rail">
-      <div class="avatar" id="avatar" aria-label="DSH Desktop Bot"></div>
+      <button class="avatar" id="avatar" type="button" aria-label="打开主 Bot 对话" title="打开主 Bot 对话" aria-current="true"></button>
+      <nav class="sub-bot-list" id="sub-bot-list" aria-label="子 Bot"></nav>
       <div class="rail-foot">
         <button class="rail-item" id="open-settings" type="button">
           <svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M2.5 5h3.2M9.3 5h4.2M2.5 11h4.2M10.8 11h2.7"/><circle cx="7.5" cy="5" r="1.7"/><circle cx="8.75" cy="11" r="1.7"/></svg>
@@ -36,12 +37,17 @@
     </aside>
 
     <main class="main">
+      <header class="sub-bot-header" id="sub-bot-header" hidden>
+        <strong id="sub-bot-name"></strong>
+        <span id="sub-bot-status"></span>
+      </header>
+      <div class="sub-bot-approvals" id="sub-bot-approvals" aria-live="polite" hidden></div>
       <div class="stream-wrap" id="stream-wrap">
         <div class="stream" id="scroller">
           <div class="stream-inner" id="stream"></div>
           <div class="stream-empty" id="stream-empty" hidden>
-            <p class="stream-empty-title">今天想做点什么？</p>
-            <p class="stream-empty-hint">Enter 发送 · Shift + Enter 换行</p>
+            <p class="stream-empty-title" id="stream-empty-title">今天想做点什么？</p>
+            <p class="stream-empty-hint" id="stream-empty-hint">Enter 发送 · Shift + Enter 换行</p>
           </div>
         </div>
         <div class="stream-fade" aria-hidden="true"></div>
@@ -419,6 +425,15 @@
             <div class="row">
               <div class="row-text"><span class="row-label">数据目录</span></div>
               <div class="row-control"><span class="row-value row-value--path" id="about-data-dir">—</span></div>
+            </div>
+            <div class="row">
+              <div class="row-text">
+                <span class="row-label">未引用的附件</span>
+                <p class="row-hint" id="orphan-uploads-status" role="status">可检查超过 24 小时且历史中没有引用的上传文件。</p>
+              </div>
+              <div class="row-control">
+                <button class="btn btn--secondary btn--compact" id="scan-orphan-uploads" type="button">检查附件</button>
+              </div>
             </div>
             <div class="row">
               <div class="row-text">

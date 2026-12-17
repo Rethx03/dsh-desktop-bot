@@ -43,6 +43,16 @@ function track(client) {
   };
 }
 
+test('runtime 拒绝执行时按对应请求立即结束，保留拒绝原因', { timeout: 5_000 }, async (t) => {
+  const client = makeClient('reject_execute');
+  t.after(() => client.close());
+  await client.start();
+  const result = await client.execute({ sessionId: 'reject-s', prompt: '执行' }).result;
+  assert.equal(result.ok, false);
+  assert.equal(result.error.code, 'CLAW_BUSY');
+  assert.equal(result.events.filter((event) => event.kind === 'run.failed').length, 1);
+});
+
 test('happy path：握手、事件顺序、结果收敛', async (t) => {
   const client = makeClient('normal');
   t.after(() => client.close());

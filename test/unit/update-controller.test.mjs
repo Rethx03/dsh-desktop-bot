@@ -50,7 +50,7 @@ class FakeUpdater extends EventEmitter {
   }
 }
 
-function setup({ packaged = true, version = '0.1.5', env = {} } = {}) {
+function setup({ packaged = true, version = '0.1.5', env = {}, beforeInstall } = {}) {
   const updater = new FakeUpdater();
   const states = [];
   const downloaded = [];
@@ -59,6 +59,7 @@ function setup({ packaged = true, version = '0.1.5', env = {} } = {}) {
     autoUpdater: updater,
     app,
     env,
+    beforeInstall,
     onState: (state) => states.push(state),
     onDownloaded: (state) => downloaded.push(state),
   });
@@ -89,7 +90,7 @@ test('自动更新：发现新版本后自动下载并记录进度，安装时�
   assert.ok(statuses.includes(UPDATE_STATUS.DOWNLOADED));
   assert.ok(states.some((item) => item.status === UPDATE_STATUS.DOWNLOADING && item.percent === 42));
 
-  const result = controller.installUpdate();
+  const result = await controller.installUpdate();
   assert.deepEqual(result, { ok: true });
   assert.deepEqual(updater.quitArgs, [true, true], 'NSIS 静默安装并重启');
   assert.equal(controller.getState().status, UPDATE_STATUS.INSTALLING);
@@ -101,7 +102,7 @@ test('自动更新：没有新版本时显示已是最新，安装请求被拒�
   assert.equal(state.status, UPDATE_STATUS.NOT_AVAILABLE);
   assert.equal(state.version, null);
   assert.equal(state.error, null);
-  assert.equal(controller.installUpdate().ok, false);
+  assert.equal((await controller.installUpdate()).ok, false);
   assert.equal(updater.quitArgs, null);
 });
 
@@ -111,7 +112,7 @@ test('自动更新：检查失败保留错误信息，不把异常抛给调用�
   const state = await controller.autoCheck();
   assert.equal(state.status, UPDATE_STATUS.ERROR);
   assert.match(state.error, /network unavailable/);
-  assert.equal(controller.installUpdate().ok, false);
+  assert.equal((await controller.installUpdate()).ok, false);
 });
 
 test('自动更新：electron-updater 没有派发任何结果时不会卡在 checking', async () => {
@@ -130,7 +131,7 @@ test('自动更新：未打包的开发环境不检查更新', async () => {
   await controller.autoCheck();
   await controller.checkForUpdates();
   assert.equal(updater.calls, 0);
-  assert.equal(controller.installUpdate().ok, false);
+  assert.equal((await controller.installUpdate()).ok, false);
 });
 
 test('自动更新：CLAW_UPDATE_URL 覆盖更新源，CLAW_DISABLE_UPDATE 可关闭检查', async () => {
@@ -151,8 +152,20 @@ test('自动更新：安装器启动失败时回到错误状态', async () => {
   updater.available = '0.2.0';
   await controller.autoCheck();
   updater.installError = new Error('installer launch failed');
-  const result = controller.installUpdate();
+  const result = await controller.installUpdate();
   assert.equal(result.ok, false);
   assert.match(result.error, /installer launch failed/);
   assert.equal(controller.getState().status, UPDATE_STATUS.ERROR);
+});
+
+test('更新安装器等待服务关闭后才启动', async () => {
+  const close = Promise.withResolvers();
+  const { updater, controller } = setup({ beforeInstall: () => close.promise });
+  updater.available = '0.2.0';
+  await controller.autoCheck();
+  const result = controller.installUpdate();
+  assert.equal(updater.quitArgs, null);
+  close.resolve();
+  assert.deepEqual(await result, { ok: true });
+  assert.deepEqual(updater.quitArgs, [true, true]);
 });

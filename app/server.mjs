@@ -44,6 +44,8 @@ import {
   writeProfileAndReload,
 } from '../src/core/index.js';
 import { backupCorruptFile, writeFileAtomic } from '../src/core/fs-utils.js';
+import { SubBots } from '../src/core/sub-bots.js';
+import { cleanupOrphanUploads } from '../src/core/upload-cleanup.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, '..');
@@ -225,6 +227,7 @@ export async function startServer(options = {}) {
   const uploadsDir = path.join(dataDir, 'uploads');
   await mkdir(uploadsDir, { recursive: true });
   const store = await new ConversationStore(path.join(dataDir, 'conversations')).init();
+  await store.recoverInterrupted();
   const memory = await new ClawMemoryStore(path.join(dataDir, 'memory.json')).init();
 
   const clients = new Set();
@@ -239,6 +242,25 @@ export async function startServer(options = {}) {
   let coreKey = null;
   let activeConfig = null;
   let coreStarting = null;
+  let startingCore = null;
+  let closing = false;
+  let closePromise = null;
+
+  function publish(event) {
+    if (closing) return;
+    const payload = `data: ${JSON.stringify(event)}\n\n`;
+    for (const res of clients) res.write(payload);
+  }
+
+  const subBots = new SubBots({
+    dataDir,
+    launch: () => launchFor(activeConfig, { hostTools: false }),
+    settings: () => settings,
+    publish,
+    mainCore: () => core,
+    available: () => Boolean(core && !setupRequired && !modelSyncBusy && !closing),
+  });
+  await subBots.init();
 
   function mockLaunch() {
     return {
@@ -249,9 +271,9 @@ export async function startServer(options = {}) {
     };
   }
 
-  function launchFor(config) {
-    if (mockMode) return mockLaunch();
-    return resolveLaunch({ installRoot: config.installRoot, profile: config.profile });
+  function launchFor(config, { hostTools = true } = {}) {
+    const launch = mockMode ? mockLaunch() : resolveLaunch({ installRoot: config.installRoot, profile: config.profile });
+    return { ...launch, env: { ...launch.env, CLAW_HOST_BOT_TOOLS: hostTools ? '1' : '0' } };
   }
 
   function configKey(config) {
@@ -261,8 +283,8 @@ export async function startServer(options = {}) {
 
   function bindCoreEvents(instance) {
     instance.onEvent('*', (event) => {
-      const payload = `data: ${JSON.stringify(event)}\n\n`;
-      for (const res of clients) res.write(payload);
+      if (event.kind === 'core.idle') subBots.kick();
+      else publish(event);
     });
   }
 
@@ -275,11 +297,14 @@ export async function startServer(options = {}) {
   }
 
   async function ensureCore(config) {
+    if (closing) throw new Error('应用正在关闭');
     const key = configKey(config);
     if (core && coreKey === key) return core;
     if (coreStarting) await coreStarting.catch(() => {});
+    if (closing) throw new Error('应用正在关闭');
     if (core && coreKey === key) return core;
     await closeCore();
+    if (closing) throw new Error('应用正在关闭');
     const startPromise = (async () => {
       let next = null;
       try {
@@ -288,11 +313,17 @@ export async function startServer(options = {}) {
           memory,
           launch: launchFor(config),
           selfFeedback: settings.selfFeedback,
+          onHostTool: (frame, parent) => subBots.handle(frame, parent),
         });
+        startingCore = next;
+        if (closing) throw new Error('应用正在关闭');
         await next.start();
+        if (closing) throw new Error('应用正在关闭');
       } catch (error) {
         await next?.close().catch(() => {});
         throw error;
+      } finally {
+        if (startingCore === next) startingCore = null;
       }
       core = next;
       coreKey = key;
@@ -373,7 +404,7 @@ export async function startServer(options = {}) {
       if (!targetProfile || isReservedProfileName(targetProfile)) {
         throw Object.assign(new Error('当前 DSH profile 不支持同步 DSH Desktop 的模型配置'), { status: 400, code: 'CLAW_MODEL_SYNC_PROFILE' });
       }
-      if (core?.isBusy) throw modelSyncBusyError();
+      if (core?.isBusy || subBots.isBusy) throw modelSyncBusyError();
 
       const targetPath = path.join(profileDirPath(targetProfile), 'cordis.patch.yml');
       const sourcePath = path.join(profileDirPath(MODEL_SYNC_SOURCE_PROFILE), 'cordis.patch.yml');
@@ -414,7 +445,7 @@ export async function startServer(options = {}) {
       }
 
       // 读文件期间可能刚有一轮开始；写配置和重启前再检查一次。
-      if (core?.isBusy) throw modelSyncBusyError();
+      if (core?.isBusy || subBots.isBusy) throw modelSyncBusyError();
       const modelResult = await writeProfileAndReload({
         targetPath,
         targetExisted,
@@ -447,6 +478,7 @@ export async function startServer(options = {}) {
         maintenanceCore?.endMaintenance();
       } finally {
         modelSyncBusy = false;
+        subBots.kick();
       }
     }
   }
@@ -540,6 +572,7 @@ export async function startServer(options = {}) {
   let actualPort = port;
   const server = createServer(async (req, res) => {
     try {
+      if (closing) return json(res, 503, { error: '应用正在关闭' });
       if (!isTrustedLocalRequest(req, actualPort)) return json(res, 403, { error: 'forbidden' });
       const url = new URL(req.url, `http://${req.headers.host}`);
       const pathname = url.pathname;
@@ -681,6 +714,7 @@ export async function startServer(options = {}) {
         }
       }
       if (pathname === '/api/setup/reset' && req.method === 'POST') {
+        if (subBots.isBusy) return json(res, 409, { error: '子 Bot 正在执行任务' });
         await closeCore();
         settings.setup = { ...settings.setup, completedAt: null };
         await saveSettings();
@@ -709,6 +743,17 @@ export async function startServer(options = {}) {
       }
       if (pathname === '/api/models' && req.method === 'GET') {
         return json(res, 200, { providers: await core.listModels() });
+      }
+      if (pathname === '/api/sub-bots' && req.method === 'GET') {
+        return json(res, 200, { bots: subBots.list(), approvals: subBots.approvals() });
+      }
+      if (pathname === '/api/data/orphan-uploads' && ['GET', 'POST'].includes(req.method)) {
+        return json(res, 200, await cleanupOrphanUploads(dataDir, { remove: req.method === 'POST' }));
+      }
+      const subBotEvents = pathname.match(/^\/api\/sub-bots\/(bot-[a-f0-9-]+)\/events$/);
+      if (subBotEvents && req.method === 'GET') {
+        const timeline = await subBots.timeline(subBotEvents[1]);
+        return timeline ? json(res, 200, timeline) : json(res, 404, { error: '子 Bot 不存在' });
       }
       if (pathname === '/api/models/refresh' && req.method === 'POST') {
         await readBody(req);
@@ -918,7 +963,8 @@ export async function startServer(options = {}) {
       }
       if (pathname === '/api/approvals' && req.method === 'POST') {
         const body = await readBody(req);
-        const ok = core.answerApproval(body.approvalId, body.decision);
+        const ok = core.answerApproval(body.approvalId, body.decision) ||
+          subBots.answer('answerApproval', body.approvalId, body.decision);
         return json(res, ok ? 200 : 404, { ok });
       }
       if (pathname === '/api/questions' && req.method === 'POST') {
@@ -1006,6 +1052,7 @@ export async function startServer(options = {}) {
   const address = server.address();
   actualPort = typeof address === 'object' && address ? address.port : port;
   const url = `http://127.0.0.1:${actualPort}`;
+  subBots.kick();
 
   if (log) {
     console.log(`${APP_NAME} 工作台: ${url}${mockMode ? '  (mock runtime)' : ''}`);
@@ -1024,11 +1071,19 @@ export async function startServer(options = {}) {
       return core;
     },
     settings: () => statePayload(),
-    async close() {
+    close() {
+      if (closePromise) return closePromise;
+      closing = true;
       for (const res of clients) res.end();
       clients.clear();
-      await new Promise((resolve) => server.close(resolve));
-      if (core) await core.close();
+      closePromise = Promise.allSettled([
+        new Promise((resolve) => server.close(resolve)),
+        core?.close(), startingCore?.close(), coreStarting?.catch(() => {}), subBots.close(),
+      ]).then((results) => {
+        const failed = results.find((result) => result.status === 'rejected');
+        if (failed) throw failed.reason;
+      });
+      return closePromise;
     },
   };
 }

@@ -6,15 +6,16 @@
  *
  * 布局：
  *   <dataDir>/index.json
- *   <dataDir>/events/<conversationId>.jsonl
+ *   <dataDir>/events/<conversationId>.jsonl 及编号分段
  */
-import { appendFile, mkdir, readFile } from 'node:fs/promises';
+import { appendFile, mkdir, open, readFile, readdir } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { backupCorruptFile, writeFileAtomic } from './fs-utils.js';
 
 const INDEX_VERSION = 1;
 const SAFE_CONVERSATION_ID = /^conv-[A-Za-z0-9-]+$/;
+const DEFAULT_SEGMENT_BYTES = 8 * 1024 * 1024;
 
 function clone(value) {
   return structuredClone(value);
@@ -57,11 +58,15 @@ export class ConversationStore {
   #indexPath;
   #eventsDir;
   #index;
+  #tails = new Map();
+  #eventWrites = new Map();
+  #segmentBytes;
 
-  constructor(dataDir) {
+  constructor(dataDir, { segmentBytes = DEFAULT_SEGMENT_BYTES } = {}) {
     this.dataDir = dataDir;
     this.#indexPath = path.join(dataDir, 'index.json');
     this.#eventsDir = path.join(dataDir, 'events');
+    this.#segmentBytes = segmentBytes;
     this.#index = { version: INDEX_VERSION, conversations: [] };
   }
 
@@ -316,30 +321,130 @@ export class ConversationStore {
     return currentEpisodeOf(conversation);
   }
 
-  async appendEvent(conversationId, event) {
+  async appendEvent(conversationId, event, { recovering = false } = {}) {
     if (typeof conversationId !== 'string' || !SAFE_CONVERSATION_ID.test(conversationId)) {
       throw new Error('invalid conversation id');
     }
-    const line = `${JSON.stringify({ at: new Date().toISOString(), ...event })}\n`;
-    await appendFile(path.join(this.#eventsDir, `${conversationId}.jsonl`), line, 'utf8');
+    const previous = this.#eventWrites.get(conversationId);
+    const pending = (previous?.catch(() => {}) ?? Promise.resolve())
+      .then(() => this.#writeEvent(conversationId, event, recovering));
+    this.#eventWrites.set(conversationId, pending);
+    try {
+      await pending;
+    } finally {
+      if (this.#eventWrites.get(conversationId) === pending) this.#eventWrites.delete(conversationId);
+    }
   }
 
-  async readEvents(conversationId) {
+  async #writeEvent(conversationId, event, recovering) {
+    const json = JSON.stringify({ at: new Date().toISOString(), ...event });
+    let separator = '';
+    let tail = this.#tails.get(conversationId);
+    if (!tail) {
+      const name = (await this.#eventSegments(conversationId)).at(-1);
+      const number = Number(name?.split('.')[1]) || 0;
+      let bytes = 0;
+      if (name) {
+        const file = await open(path.join(this.#eventsDir, name), 'r');
+        try {
+          bytes = (await file.stat()).size;
+          // 进程可能停在半行。只有继续写同一分段时才需要补分隔符。
+          if (bytes > 0 && bytes < this.#segmentBytes) {
+            const last = Buffer.alloc(1);
+            const { bytesRead } = await file.read(last, 0, 1, bytes - 1);
+            if (bytesRead && last[0] !== 0x0a) separator = '\n';
+          }
+        } finally {
+          await file.close();
+        }
+      }
+      tail = { number, bytes };
+    }
+    if (tail.bytes >= this.#segmentBytes) tail = { number: tail.number + 1, bytes: 0 };
+    const suffix = tail.number ? `.${String(tail.number).padStart(8, '0')}` : '';
+    const line = `${separator}${json}\n`;
+    try {
+      await appendFile(path.join(this.#eventsDir, `${conversationId}${suffix}.jsonl`), line, {
+        encoding: 'utf8', flush: recovering,
+      });
+    } catch (error) {
+      // 写入失败也可能留下半行，下一次追加时重新检查尾部。
+      this.#tails.delete(conversationId);
+      throw error;
+    }
+    this.#tails.set(conversationId, { number: tail.number, bytes: tail.bytes + Buffer.byteLength(line) });
+  }
+
+  async #eventSegments(conversationId) {
+    const files = await readdir(this.#eventsDir);
+    const original = `${conversationId}.jsonl`;
+    const numbered = new RegExp(`^${conversationId}\\.\\d{8}\\.jsonl$`);
+    return [
+      ...files.filter((name) => name === original),
+      ...files.filter((name) => numbered.test(name)).sort(),
+    ];
+  }
+
+  async readEvents(conversationId, { strict = false } = {}) {
     if (typeof conversationId !== 'string' || !SAFE_CONVERSATION_ID.test(conversationId)) return [];
     try {
-      const raw = await readFile(path.join(this.#eventsDir, `${conversationId}.jsonl`), 'utf8');
       const events = [];
-      for (const line of raw.split('\n')) {
-        if (line.trim() === '') continue;
-        try {
-          events.push(JSON.parse(line));
-        } catch {
-          // 崩溃可能留下半行；跳过损坏行，保留可读前缀。
+      for (const name of await this.#eventSegments(conversationId)) {
+        const raw = await readFile(path.join(this.#eventsDir, name), 'utf8');
+        for (const line of raw.split('\n')) {
+          if (line.trim() === '') continue;
+          try {
+            events.push(JSON.parse(line));
+          } catch {
+            // 崩溃可能留下半行；跳过损坏行，保留可读前缀。
+          }
         }
       }
       return events;
-    } catch {
+    } catch (error) {
+      if (strict && error.code !== 'ENOENT') throw error;
       return [];
+    }
+  }
+
+  async recoverInterrupted() {
+    for (const { id, state, episodes, turnCount, sessionLost } of this.#index.conversations) {
+      if (state !== 'running') continue;
+      const events = await this.readEvents(id, { strict: true });
+      const started = events.findLast((event) => event.kind === 'turn.started');
+      if (!started) {
+        await this.patchConversation(id, { state: 'failed' });
+        continue;
+      }
+      const scoped = events.filter((event) => event.turnId === started.turnId);
+      let ended = scoped.findLast((event) => event.kind === 'turn.ended');
+      if (!ended) {
+        ended = {
+          kind: 'turn.ended', conversationId: id, turnId: started.turnId, episodeId: started.episodeId,
+          sessionId: started.sessionId, sourceTaskId: started.sourceTaskId, childNotice: started.childNotice,
+          eventId: randomUUID(), at: new Date().toISOString(), status: 'failed', ok: false,
+          text: scoped.filter((event) => event.kind === 'assistant.delta' && !event.afterTurn).map((event) => event.text).join(''),
+          error: { code: 'CLAW_HOST_INTERRUPTED', message: '应用在这轮完成前退出，已保留收到的内容。' },
+        };
+        await this.appendEvent(id, ended, { recovering: true });
+        events.push(ended);
+      }
+      const sessionEstablished = scoped.some((event) => event.kind === 'session.bound');
+      const ends = events.filter((event) => event.kind === 'turn.ended');
+      await this.patchConversation(id, {
+        state: ended.resumeRejected || sessionLost ? 'broken' : ended.ok || ended.status === 'cancelled' ? 'idle' : 'failed',
+        sessionLost: Boolean(ended.resumeRejected || sessionLost),
+        turnCount: Math.max(turnCount, new Set(ends.map((event) => event.turnId)).size),
+        episodes: episodes.map((episode) => episode.id === started.episodeId ? {
+          ...episode,
+          status: ended.resumeRejected ? 'lost' : episode.status,
+          lastTurnEndedAt: ended.at,
+          sessionEstablished: episode.sessionEstablished || sessionEstablished,
+          turnCount: Math.max(episode.turnCount, new Set(ends.filter((event) => event.episodeId === episode.id).map((event) => event.turnId)).size),
+          boundaryReadyAt: null,
+          boundaryReason: null,
+        } : episode),
+      });
     }
   }
 
