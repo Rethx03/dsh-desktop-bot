@@ -273,7 +273,7 @@ npm run package:win:all    # 两者都构建
 
 - 安装版内置 [electron-updater](https://www.electron.build/auto-update)：[electron/update-controller.cjs](electron/update-controller.cjs) 在启动时检查 GitHub Releases、自动下载并汇总状态；`设置 → 关于 → 版本更新` 可查看进度、手动检查或「重启安装」，已下载的更新也会在退出应用时自动安装。
 - [electron-builder.yml](electron-builder.yml) 的 `publish` 指向公开仓库 `Rethx03/dsh-desktop-bot`；安装版直接读取 GitHub Releases，无需 token。若部署 private fork 或内部镜像，可提供只读 `GH_TOKEN` / `GITHUB_TOKEN`，或用 `CLAW_UPDATE_URL` 指向 generic 更新源（目录内提供 `latest.yml`、Setup 与 `.blockmap`）；`CLAW_DISABLE_UPDATE=1` 可临时关闭检查。
-- 自动更新只适用于安装版；便携版与源码开发版不参与。
+- 自动更新只适用于安装版；便携版与源码开发版不参与。自动更新从 v0.1.5 起可用，v0.1.4 及更早版本需要手动安装 Setup；v0.1.5 → v0.2.0 已通过公开仓库实测差分升级。
 - [.github/workflows/release.yml](.github/workflows/release.yml) 在推送 `v*` tag 时校验 tag 与 `package.json` 版本一致、跑测试、构建 Setup 与便携版，先创建 draft Release、上传全部资产后再发布。先把 `package.json` 版本与 tag 对齐（如 `v0.2.0`）。
 - workflow 支持通过 `CSC_LINK` / `CSC_KEY_PASSWORD` secrets 给 exe 与 Setup 做 Authenticode 签名；未配置时生成未签名包，SmartScreen 可能提示，且更新签名校验会因没有 publisherName 而跳过。正式发布建议配置证书。
 - 安装版升级使用同一个安装目录，profile 里的 runtime 指向保持不变；卸载会移除程序文件但保留用户数据与 DSH profile，profile runtime 需要重新安装或重新初始化修复。完整使用说明见 [docs/RELEASE.md](docs/RELEASE.md)。

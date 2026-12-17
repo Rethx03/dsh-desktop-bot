@@ -20,7 +20,7 @@ DSH Desktop Bot 提供两种 Windows x64 发布包：
 
 安装版会在启动时自动检查 GitHub Releases 更新，并在后台下载新版本；`设置 → 关于 → 版本更新` 会显示检查 / 下载进度，提供「检查更新」与「重启安装」。已下载的更新也会在退出应用时自动安装；下次启动即为新版本。
 
-本仓库为 public，安装版自动更新会直接读取 GitHub Releases，无需额外配置。若使用 private fork 或内部镜像，客户端可提供只读的 `GH_TOKEN` / `GITHUB_TOKEN`，或由管理员通过 `CLAW_UPDATE_URL` 指向可访问的 generic 更新源。更新只适用于安装版，便携版请手动下载新包替换。
+本仓库为 public，安装版自动更新会直接读取 GitHub Releases，无需额外配置。自动更新从 v0.1.5 起可用（v0.1.4 及更早版本需手动安装 Setup；v0.1.5 → v0.2.0 已验证差分升级）。若使用 private fork 或内部镜像，客户端可提供只读的 `GH_TOKEN` / `GITHUB_TOKEN`，或由管理员通过 `CLAW_UPDATE_URL` 指向可访问的 generic 更新源。更新只适用于安装版，便携版请手动下载新包替换。
 
 ## 便携版
 
