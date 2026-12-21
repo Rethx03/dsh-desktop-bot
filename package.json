@@ -36,7 +36,7 @@
   "devDependencies": {
     "@electron/packager": "^20.3.1",
     "blobmark": "file:vendor/blobmark-0.4.0.tgz",
-    "claw-messages": "file:vendor/claw-messages-0.1.0.tgz",
+    "claw-messages": "file:vendor/claw-messages-0.1.1.tgz",
     "electron": "^45.7.0",
     "electron-builder": "^26.18.0",
     "esbuild": "^0.28.2"
