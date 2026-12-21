@@ -7,7 +7,7 @@
     真正的「执行」——工具、沙箱、模型、凭据——全部交给 DeepSeek Harness（DSH）。
   </p>
   <p>
-    <img src="https://img.shields.io/badge/version-0.2.0-10a37f?style=flat-square" alt="version 0.2.0" />
+    <img src="https://img.shields.io/badge/version-0.2.1-10a37f?style=flat-square" alt="version 0.2.1" />
     <img src="https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-4b5563?style=flat-square" alt="Windows 10/11 x64" />
     <img src="https://img.shields.io/badge/node-%3E%3D22-4b5563?style=flat-square" alt="Node.js >= 22" />
   </p>
