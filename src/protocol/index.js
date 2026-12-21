@@ -43,12 +43,14 @@ export const FRAME_TYPES = Object.freeze([
   'approval',
   'host_tool_request',
   'models',
+  'dsh_card',
+  'dsh_control_result',
   'result',
   'protocol_error',
 ]);
 
 /** host → runtime 的全部命令类型。 */
-export const COMMAND_TYPES = Object.freeze(['execute', 'cancel', 'approval_reply', 'question_reply', 'host_tool_reply', 'models', 'shutdown']);
+export const COMMAND_TYPES = Object.freeze(['execute', 'cancel', 'approval_reply', 'question_reply', 'host_tool_reply', 'models', 'dsh_control', 'shutdown']);
 
 const REQUEST_SCOPED = new Set(['session', 'text', 'thinking', 'tool_call', 'tool_result', 'plan', 'progress', 'artifact', 'agents', 'question', 'image', 'usage', 'approval', 'host_tool_request', 'result']);
 
@@ -184,6 +186,18 @@ function validateFrame(frame) {
       return isNonEmptyString(frame.approval_id) ? null : 'approval requires approval_id';
     case 'models':
       return Array.isArray(frame.providers) ? null : 'models requires providers[]';
+    case 'dsh_card': {
+      const card = frame.card;
+      if (!isNonEmptyString(frame.session_id) || !isObject(card) || !isNonEmptyString(card.id)) return 'dsh_card requires session_id and card.id';
+      if (card.kind === 'delivery') {
+        return isNonEmptyString(card.cwd) && Array.isArray(card.files) && card.files.every((file) => isObject(file) && isNonEmptyString(file.path))
+          ? null : 'delivery requires cwd and files with paths';
+      }
+      return ['job', 'goal', 'workflow'].includes(card.kind) ? null : 'unknown DSH card kind';
+    }
+    case 'dsh_control_result':
+      return isNonEmptyString(frame.request_id) && typeof frame.ok === 'boolean'
+        && (frame.ok || isNonEmptyString(frame.error)) ? null : 'invalid DSH control reply';
     case 'result':
       return Object.values(RESULT_STATUS).includes(frame.status) ? null : `result.status must be one of ${Object.values(RESULT_STATUS)}`;
     case 'protocol_error':
@@ -208,6 +222,8 @@ export function translate(frame) {
     ...(frame.after_turn === true ? { afterTurn: true } : {}),
   };
   switch (frame.type) {
+    case 'dsh_card':
+      return { ...base, kind: 'dsh.card', sessionId: frame.session_id, card: frame.card };
     case 'session':
       return { ...base, kind: 'session.bound', sessionId: frame.session_id, resumed: frame.resumed === true };
     case 'text':

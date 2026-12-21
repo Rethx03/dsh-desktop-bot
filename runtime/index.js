@@ -16,6 +16,7 @@ import { buildUserContent, stripAttachmentTokens } from './user-content.js';
 import { agentEntry, filePathOf, isFileTool, isSubagentTool, isTodoTool, parseTodoSteps } from './tool-events.js';
 import { ContextRegistry, composeInjectedContext } from './context-injection.js';
 import { installHostTools } from './host-tools.js';
+import { FeatureBridge } from './feature-bridge.js';
 
 export const name = 'claw-runtime';
 export const inject = ['agents', 'sessions', 'agentDefaultModel', 'systemPrompt'];
@@ -106,6 +107,7 @@ export class StdioServer {
     this.contexts = new ContextRegistry();
     this.offIdentity = null;
     this.offState = null;
+    this.features = new FeatureBridge(ctx, (frame) => this.write(frame), (message) => this.log(message));
   }
 
   log(message) {
@@ -114,7 +116,8 @@ export class StdioServer {
 
   write(frame) {
     if (this.closed) return;
-    const tagged = this.afterTurnPhase && frame.type !== 'result' ? { ...frame, after_turn: true } : frame;
+    const tagged = this.afterTurnPhase && !['result', 'dsh_card', 'dsh_control_result'].includes(frame.type)
+      ? { ...frame, after_turn: true } : frame;
     process.stdout.write(`${JSON.stringify({ v: PROTOCOL_VERSION, ...tagged })}\n`);
   }
 
@@ -127,6 +130,7 @@ export class StdioServer {
     await this.loaded;
     this.registerPromptContexts();
     this.modules = await this.loadModules();
+    this.features.start();
     if (process.env.CLAW_HOST_BOT_TOOLS === '1' && this.ctx.get('tools')) {
       const { defineTool } = await importDsh('@deepseek-ai/dsh-tools');
       this.hostTools = installHostTools(this, defineTool, this.ctx.get('tools'));
@@ -255,6 +259,14 @@ export class StdioServer {
       case 'host_tool_reply':
         this.hostTools?.reply(command);
         return;
+      case 'dsh_control':
+        try {
+          await this.features.control(command);
+          this.write({ type: 'dsh_control_result', request_id: command.request_id, ok: true });
+        } catch (error) {
+          this.write({ type: 'dsh_control_result', request_id: command.request_id, ok: false, error: errorFacts(error, 'DSH_CONTROL_FAILED').message });
+        }
+        return;
       case 'models':
         await this.handleModels();
         return;
@@ -357,6 +369,11 @@ export class StdioServer {
         }
       }
       this.write({ type: 'session', request_id: requestId, session_id: sessionId, resumed });
+      try {
+        this.features.bind(agent);
+      } catch (error) {
+        this.log(`无法读取 DSH 功能状态：${errorFacts(error, 'DSH_FEATURE_BIND_FAILED').message}`);
+      }
 
       const onSessionEvent = (session, event) => {
         if (String(session?.id) !== String(sessionId)) return;
@@ -734,6 +751,7 @@ export class StdioServer {
 
   shutdown() {
     if (this.closed) return;
+    this.features.close();
     this.closed = true;
     this.hostTools?.close();
     this.bridge?.rejectAll();

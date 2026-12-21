@@ -26,6 +26,8 @@ Claw 核心与 `claw-runtime`（跑在 DSH profile 里的插件）之间唯一�
 | `usage` | `request_id, provider?, model?, input_tokens, output_tokens, cache_read_tokens?, cache_write_tokens?` | 用量 |
 | `approval` | `request_id, approval_id, call_id, tool, summary, options[]` | 需要用户决定；runtime 阻塞等待 `approval_reply` |
 | `models` | `providers[]{provider, name, models[]{id, name, reasoning_options[]}}` | 模型目录，响应 `models` 命令 |
+| `dsh_card` | `session_id, card{kind,id,...}` | DSH 原生 Job、Goal、Workflow 和交付文件的初始状态或增量，按会话路由，可在 `result` 之后到达 |
+| `dsh_control_result` | `request_id, ok, error?` | 独立卡片动作的回执，工作状态以随后的 `dsh_card` 为准 |
 | `result` | `request_id, status, session_id, output?, stop_reason?, resume_rejected?, error?{code,message}` | **每个 execute 恰好一帧，且是该请求的最后一帧** |
 | `protocol_error` | `request_id?, code, message` | 协议层错误，不致命 |
 
@@ -44,6 +46,7 @@ Claw 核心与 `claw-runtime`（跑在 DSH profile 里的插件）之间唯一�
 | `question_reply` | `v, type, ask_id, answers[]{id, selected[], custom?}或 null` | 同一批里的每个问题都应带一条 `{id, selected[], custom?}`；跳过某题为 `{id, selected: []}`。null 表示整批未回答，runtime 交给下一个应答者 |
 | `host_tool_reply` | `v, type, request_id, call_id, result` | 原调用的宿主结果，runtime 按轮次与调用 ID 匹配 |
 | `models` | `v, type` | 请求模型目录 |
+| `dsh_control` | `v, type, request_id, session_id, kind, id, action, revision?` | 停止 Job 或 Workflow，暂停、继续或清除 Goal。Goal 需要卡片当前的 `revision` |
 | `shutdown` | `v, type` | 优雅退出 |
 
 ### 2.1 上下文包（可选）
@@ -76,6 +79,7 @@ Claw 核心与 `claw-runtime`（跑在 DSH profile 里的插件）之间唯一�
 9. 宿主发出 `cancel` 后，当前 execute 的最终 `result.status` 必须是 `cancelled`——即使 DSH 在取消生效前已经以 `completed` 结束；`turn/end.reason.kind` 只用于 `stop_reason` 与诊断。
 10. `execute.expect_existing` 缺失按 `false` 处理，兼容旧宿主；宿主与 runtime 应随应用一起升级。旧 runtime 不识别该字段时仍可能静默新建会话。
 11. runtime 只处理当前活动 request 的 `cancel`：活动请求存在时，带其他 `request_id` 的迟到 `cancel` 被忽略，不能取消正在进行的新一轮；没有活动请求时会先记下，由紧随其后的 `execute` 识别（与第 4 条一致）。
+12. `dsh_card` 独立于回合请求。宿主只采纳当前 runtime 已绑定的 `session_id`，按会话、卡片类型和卡片 ID 合并更新。首次运行卡含 `title` 和 `status`，后续字段覆盖旧值，`outputDelta` 追加到输出尾部。`dsh_control_result` 按自己的 `request_id` 匹配。
 
 ## 4. 翻译表（Claw 事件词表）
 
@@ -94,6 +98,7 @@ Claw 核心与 `claw-runtime`（跑在 DSH profile 里的插件）之间唯一�
 | `image` | `image.created` |
 | `usage` | `usage.reported` |
 | `approval` | `approval.requested` |
+| `dsh_card` | `dsh.card` |
 | `result` | `turn.ended` |
 | `protocol_error` | `run.failed` |
 
@@ -105,6 +110,8 @@ Claw 核心与 `claw-runtime`（跑在 DSH profile 里的插件）之间唯一�
 同时仍在 UI 状态栏短暂提示。
 
 UI 只订阅右列；换内核时右列不变。
+
+`delivery` 卡来自 `deliverables/presented`，记录声明时的 DSH 工作目录 `cwd` 与 `files[]{path,description?}`。下载通过会话、宿主分配的事件 ID 和文件索引定位，服务端检查解析后的真实路径是否在会话工作区内。
 
 ## 5. 错误码
 

@@ -419,6 +419,16 @@ function describeCard(message) {
     }
     case 'artifact':
       return { icon: 'file', title: message.name || '产物', meta: message.meta || '产物' };
+    case 'delivery':
+      return { icon: 'file', title: message.title || '交付文件', meta: `${message.items.length} 个文件` };
+    case 'job':
+    case 'goal':
+    case 'workflow':
+      return {
+        icon: 'progress', title: message.title,
+        meta: message.status === 'paused' ? '已暂停' : statusLabelTool(message.status),
+        tone: ['run', 'ok', 'fail'].includes(message.status) ? message.status : '',
+      };
     case 'question': {
       const pending = message.status === 'pending' || message.status === undefined;
       const count = message.questions?.length ?? 0;

@@ -43,6 +43,15 @@ function coreError(code, message) {
   return Object.assign(new Error(message), { code });
 }
 
+const cardKey = (sessionId, card) => JSON.stringify([sessionId, card.kind, card.id]);
+
+function offlineCard(card) {
+  if (card.status !== 'run') return { ...card, controls: [] };
+  return card.kind === 'goal'
+    ? { ...card, status: 'paused', controls: [], meta: ['会话重新连接后可继续目标'] }
+    : { ...card, status: 'fail', controls: [], notice: { title: 'DSH 运行时已退出', tone: 'warn' } };
+}
+
 export class ClawCore {
   #store;
   #clientFactory;
@@ -66,6 +75,8 @@ export class ClawCore {
   #closed = false;
   #closePromise = null;
   #maintenance = false;
+  #dshSessions = new Map();
+  #dshCards = new Map();
 
   constructor({
     store,
@@ -267,7 +278,27 @@ export class ClawCore {
   /** 原始事件流（UI 重放与调试用）。 */
   async events(conversationId) {
     await this.#persistChain;
-    return this.#store.readEvents(conversationId);
+    const events = await this.#store.readEvents(conversationId);
+    const lastStatus = new Map();
+    for (const [index, event] of events.entries()) {
+      if (event.kind === 'dsh.card' && event.card.status) lastStatus.set(cardKey(event.sessionId, event.card), index);
+    }
+    for (const [key, index] of lastStatus) {
+      if (this.#dshCards.has(key)) continue;
+      const event = events[index];
+      events[index] = { ...event, card: offlineCard(event.card) };
+    }
+    return events;
+  }
+
+  async controlDsh(conversationId, { sessionId, kind, id, action, revision }) {
+    const current = this.#dshCards.get(cardKey(sessionId, { kind, id }))?.card;
+    if (this.#closed || this.#maintenance || this.#dshSessions.get(sessionId) !== conversationId
+      || !current?.controls?.includes(action) || (kind === 'goal' && revision !== current.revision)) {
+      throw new Error('这张卡片的状态已变化，或当前无法执行此操作');
+    }
+    if (!this.#client?.isAlive) throw new Error('DSH 运行时当前离线');
+    await this.#client.controlDsh({ sessionId, kind, id, action, revision });
   }
 
   /* ---------------- 记忆与 episode ---------------- */
@@ -456,6 +487,18 @@ export class ClawCore {
 
   #onClientEvent(event) {
     if (event.kind === 'runtime.ready') return;
+    if (event.kind === 'dsh.card') {
+      this.#publishDshCard(event);
+      return;
+    }
+    if (event.kind === 'runtime.exited') {
+      for (const current of this.#dshCards.values()) {
+        this.#publishDshCard({ ...current, card: offlineCard(current.card) });
+      }
+      this.#dshCards.clear();
+      this.#dshSessions.clear();
+      return;
+    }
     // 传输层的 turn.ended 只是「这一轮结束了」，核心会带着持久化结果
     // 重新发一次权威的 turn.ended（含 turnId / 会话状态）。这里丢弃，
     // 否则 UI 会收到两份 turn.ended。
@@ -474,6 +517,24 @@ export class ClawCore {
     };
     void this.#persist(active.conversationId, enriched);
     this.#emit(enriched);
+  }
+
+  #publishDshCard({ sessionId, card }) {
+    const conversationId = this.#dshSessions.get(sessionId);
+    if (!conversationId) return;
+    const event = { kind: 'dsh.card', sessionId, conversationId, card };
+    if (this.#active?.sessionId === sessionId && !this.#active.ended) event.turnId = this.#active.turnId;
+    if (card.kind !== 'delivery') {
+      const key = cardKey(sessionId, card);
+      const current = this.#dshCards.get(key);
+      if (!current && !card.status) return;
+      const { outputDelta, ...patch } = card;
+      const latest = { ...current?.card, ...patch };
+      if (latest.status === 'run' || latest.controls?.length) this.#dshCards.set(key, { sessionId, card: latest });
+      else this.#dshCards.delete(key);
+    }
+    void this.#persist(conversationId, event);
+    this.#emit(event);
   }
 
   /**
@@ -775,6 +836,8 @@ export class ClawCore {
           : {}),
       };
       await this.#persist(conversationId, started);
+      job.sessionId = sessionId;
+      this.#dshSessions.set(sessionId, conversationId);
       this.#emit(started);
       if (job.shutdownRequested) throw coreError(CORE_ERRORS.CLOSED, '应用正在关闭');
 
@@ -804,6 +867,7 @@ export class ClawCore {
       // 重启 runtime 再发一次，而不是把「进程挂了」丢给用户。
       if (!this.#closed && shouldRetryRuntimeExit(outcome)) {
         await this.restart();
+        this.#dshSessions.set(sessionId, conversationId);
         handle = this.#client.execute(execArgs);
         job.requestId = handle.requestId;
         if (job.cancelRequested) this.#client.cancel(handle.requestId);
