@@ -127,6 +127,16 @@ export class SubBots {
     return { bot: this.#describe(bot), events: timeline };
   }
 
+  async deliverySource(id) {
+    const bot = this.#data.bots.find((entry) => entry.id === id);
+    if (!bot) return null;
+    const store = await this.#store(bot).init();
+    const core = this.#runs.get(id)?.core;
+    const conversation = core?.getConversation(bot.conversationId) ?? store.getConversation(bot.conversationId);
+    if (!conversation) return null;
+    return { cwd: conversation.cwd, events: core ? await core.events(bot.conversationId) : await store.readEvents(bot.conversationId) };
+  }
+
   async handle(frame, parent) {
     if (this.#closed || !parent) throw new Error('当前无法管理子 Bot');
     const args = frame.arguments;

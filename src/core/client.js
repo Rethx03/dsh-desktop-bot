@@ -43,6 +43,7 @@ export class RuntimeClient {
   #listeners = new Set();
   #pendingApprovals = new Map();
   #modelsWaiter = null;
+  #dshControls = new Map();
 
   /**
    * @param {object} options
@@ -140,6 +141,8 @@ export class RuntimeClient {
       }
       this.#ready?.reject(Object.assign(new Error(`runtime exited during handshake (${reason})`), { code: ERROR_CODES.RUNTIME_EXIT }));
       this.#failActive(ERROR_CODES.RUNTIME_EXIT, `runtime exited (${reason}) before sending result`);
+      for (const waiter of this.#dshControls.values()) waiter.reject(new Error(`DSH 运行时已退出（${reason}）`));
+      this.#emit({ kind: 'runtime.exited', requestId: null });
     });
 
     this.#readline = createInterface({ input: this.#child.stdout, crlfDelay: Infinity });
@@ -189,6 +192,16 @@ export class RuntimeClient {
       const waiter = this.#modelsWaiter;
       this.#modelsWaiter = null;
       waiter?.resolve(frame.providers ?? []);
+      return;
+    }
+    if (frame.type === 'dsh_card') {
+      this.#emit(translate(frame));
+      return;
+    }
+    if (frame.type === 'dsh_control_result') {
+      const waiter = this.#dshControls.get(frame.request_id);
+      if (frame.ok) waiter?.resolve();
+      else waiter?.reject(new Error(frame.error));
       return;
     }
     if (frame.type === 'protocol_error') {
@@ -371,6 +384,24 @@ export class RuntimeClient {
   cancel(requestId) {
     if (!requestId) return false;
     return this.send(buildCancel(requestId));
+  }
+
+  async controlDsh({ sessionId, kind, id, action, revision }) {
+    if (!this.isAlive) throw new Error('DSH 运行时当前离线');
+    const requestId = nextRequestId();
+    await new Promise((resolve, reject) => {
+      const finish = (settle, value) => {
+        clearTimeout(timer);
+        this.#dshControls.delete(requestId);
+        settle(value);
+      };
+      const waiter = { resolve: () => finish(resolve), reject: (error) => finish(reject, error) };
+      const timer = setTimeout(() => waiter.reject(new Error('DSH 动作回执超时')), 5_000);
+      this.#dshControls.set(requestId, waiter);
+      if (!this.send({ v: 1, type: 'dsh_control', request_id: requestId, session_id: sessionId, kind, id, action, revision })) {
+        waiter.reject(new Error('无法向 DSH 发送动作'));
+      }
+    });
   }
 
   /** 拉取模型目录（providers → models → reasoning options）。 */

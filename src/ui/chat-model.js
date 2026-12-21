@@ -55,6 +55,7 @@ export class ChatModel {
   #agentsId = null;
   #failureId = null;
   #automaticTurn = false;
+  #dshCards = new Map();
 
   get messages() {
     return this.#messages;
@@ -70,6 +71,37 @@ export class ChatModel {
    */
   apply(event) {
     switch (event.kind) {
+      case 'dsh.card': {
+        const { id, outputDelta, cwd, files, ...patch } = event.card;
+        const key = JSON.stringify([event.sessionId, patch.kind, id]);
+        const previous = this.#dshCards.get(key);
+        if (patch.kind === 'delivery') {
+          if (previous) return [];
+          const message = {
+            ...patch, id: nextId('delivery'), eventId: event.eventId, conversationId: event.conversationId,
+            items: files.map((file, index) => ({
+              id: String(index), kind: 'artifact', name: file.path.split(/[\\/]/).pop() || '文件',
+              ...(typeof file.description === 'string' ? { meta: file.description } : {}),
+            })),
+          };
+          this.#dshCards.set(key, message);
+          this.#messages.push(message);
+          return [{ op: 'append', message }];
+        }
+        if (previous) {
+          Object.assign(previous, patch);
+          if (outputDelta) previous.output = ((previous.output ?? '') + outputDelta).slice(-12_000);
+          return [{ op: 'update', id: previous.id, patch: { ...patch, ...(outputDelta ? { output: previous.output } : {}) } }];
+        }
+        if (!patch.title) return [];
+        const message = {
+          ...patch, id: nextId(patch.kind), dshId: id, sessionId: event.sessionId, conversationId: event.conversationId,
+          controls: patch.controls ?? [], ...(outputDelta ? { output: outputDelta.slice(-12_000) } : {}),
+        };
+        this.#dshCards.set(key, message);
+        this.#messages.push(message);
+        return [{ op: 'append', message }];
+      }
       case 'turn.started':
         this.#openText = null;
         this.#turnReply = [];

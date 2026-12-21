@@ -92,6 +92,47 @@ async function waitFor(base, conversationId, predicate, timeoutMs = 10_000) {
   throw new Error('waitFor timeout');
 }
 
+test('DSH 卡片跨轮更新、按会话控制并下载已声明的工作区交付物', async (t) => {
+  const { base, dataDir } = await startServer(t, { mode: 'dsh_cards', port: 8823 });
+  const post = (body) => ({ method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  const cwd = path.join(dataDir, 'workspace');
+  await mkdir(cwd);
+  await writeFile(path.join(cwd, '报告.html'), '<p>交付内容</p>');
+  await writeFile(path.join(dataDir, 'private.txt'), 'outside');
+  const { conversation: first } = await getJson(base, '/api/conversations', post({ title: '任务', cwd }));
+  const { conversation: second } = await getJson(base, '/api/conversations', post({ title: '另一会话', cwd }));
+  await getJson(base, '/api/turn', post({ conversationId: first.id, text: '启动卡片' }));
+  const initial = await waitFor(base, first.id, (event) => event.kind === 'turn.ended');
+  const cards = initial.filter((event) => event.kind === 'dsh.card');
+  assert.deepEqual(cards.map((event) => event.card.kind), ['job', 'goal', 'workflow', 'delivery']);
+  const [{ sessionId }] = cards;
+  await getJson(base, '/api/turn', post({ conversationId: second.id, text: '开始另一轮' }));
+  const secondEvents = await waitFor(base, second.id, (event) => event.kind === 'turn.ended');
+  assert.ok(secondEvents.every((event) => event.kind !== 'dsh.card'));
+  await waitFor(base, first.id, (event) => event.card?.outputDelta?.includes('其它会话'));
+
+  const control = (kind, id, action, extra = {}) => fetch(`${base}/api/dsh-control`, post({ conversationId: first.id, sessionId, kind, id, action, ...extra }));
+  assert.equal((await control('job', 'job-1', 'cancel', { conversationId: second.id })).status, 409);
+  assert.equal((await control('job', 'job-1', 'pause')).status, 409);
+  const paused = await control('goal', 'goal-1', 'pause', { revision: 1 });
+  assert.equal(paused.status, 200, await paused.text());
+  assert.equal((await control('goal', 'goal-1', 'resume', { revision: 1 })).status, 409);
+  assert.equal((await control('goal', 'goal-1', 'resume', { revision: 2 })).status, 200);
+  assert.equal((await control('workflow', 'workflow-1', 'cancel')).status, 200);
+  assert.equal((await control('job', 'job-1', 'cancel')).status, 200);
+  const replay = await waitFor(base, first.id, (event) => event.card?.kind === 'job' && event.card.status === 'idle');
+  assert.equal(replay.filter((event) => event.kind === 'turn.started').length, 1);
+  const delivery = cards.find((event) => event.card.kind === 'delivery');
+  const download = (index, owner = first.id) => `${base}/api/conversations/${owner}/deliveries/${delivery.eventId}/${index}`;
+  assert.equal((await fetch(download(0), { method: 'HEAD' })).status, 200);
+  const file = await fetch(download(0));
+  assert.match(file.headers.get('content-disposition'), /^attachment; filename\*=UTF-8''/);
+  assert.equal(await file.text(), '<p>交付内容</p>');
+  assert.equal((await fetch(download(1))).status, 403);
+  assert.equal((await fetch(download(2))).status, 404);
+  assert.equal((await fetch(download(0, second.id))).status, 404);
+});
+
 test('工作台 API：建会话 → 发消息 → 事件落盘（含自发反馈）', async (t) => {
   const { base } = await startServer(t, { port: 8801 });
 

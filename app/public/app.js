@@ -16,6 +16,7 @@ const textRenderer = createTextRenderer(createMarkdownTextRenderer());
 const streamEl = $('stream');
 const scrollerEl = $('scroller');
 const entryNodes = new Map();
+const DSH_RUNS = { job: 'beginJob', goal: 'beginGoal', workflow: 'beginWorkflow' };
 const CHECK_ICON =
   '<svg class="menu-check" width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M3 7.4 5.8 10 11 4.4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 const SUBMENU_ICON =
@@ -118,6 +119,14 @@ function openExternal(url) {
 
 /** 卡片上所有按钮、链接动作的入口。 */
 function handleAction(action) {
+  if (action.type === `${action.item?.kind}.control` && DSH_RUNS[action.item.kind]) {
+    if (!selectedBotId) void controlDshCard(action);
+    return;
+  }
+  if (action.type === 'delivery.open') {
+    void downloadDelivery(action).catch((error) => notify(error.message, { tone: 'fail' }));
+    return;
+  }
   if (action.type === 'ask.answer') {
     void api('/api/approvals', {
       method: 'POST',
@@ -136,6 +145,33 @@ function handleAction(action) {
   if (action.type === 'action' && action.label === '重试') {
     retryLastPrompt();
   }
+}
+
+async function controlDshCard({ item, value, requestId }) {
+  const entry = entryNodes.get(item.id);
+  try {
+    await api('/api/dsh-control', {
+      method: 'POST',
+      body: JSON.stringify({ conversationId: item.conversationId, sessionId: item.sessionId,
+        kind: item.kind, id: item.dshId, action: value, revision: item.revision }),
+    });
+    // 取消回执只说明 DSH 已接受请求。由后续状态事件结算，保留真实失败或自然完成结果。
+  } catch (error) {
+    entry?.controller?.reject(requestId);
+    notify(`操作失败：${error.message}`, { tone: 'fail' });
+  }
+}
+
+async function downloadDelivery({ item, value }) {
+  if (!item.eventId || !item.items.some((file) => file.id === value)) return;
+  const scope = selectedBotId ? 'sub-bots' : 'conversations';
+  const url = `/api/${scope}/${encodeURIComponent(item.conversationId)}/deliveries/${encodeURIComponent(item.eventId)}/${encodeURIComponent(value)}`;
+  const response = await fetch(url, { method: 'HEAD' });
+  if (!response.ok) throw new Error(response.status === 403 ? '交付文件在会话工作区之外' : '交付文件已移动或无法读取');
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = '';
+  link.click();
 }
 
 /* ---------------- 问答卡 ---------------- */
@@ -555,6 +591,9 @@ function appendEntry(message, { replay = false } = {}) {
     const node = renderQuestionCard(message);
     host.appendChild(node);
     entry = { node, question: true, stream: s };
+  } else if (DSH_RUNS[message.kind]) {
+    const controller = s[DSH_RUNS[message.kind]]({ ...message, ...(selectedBotId ? { controls: [] } : {}) });
+    entry = { node: controller.node, controller, dshRun: true, stream: s };
   } else if (!replay && message.kind === 'text' && message.role === 'bot') {
     // bot 回复：不用 beginText（它流式阶段只写纯文本、结束才渲染 markdown），
     // 而是维护 DOM 节点，边流边按节流重绘 markdown。
@@ -653,6 +692,10 @@ function applyActions(actions) {
       const entry = entryNodes.get(action.id);
       const message = model.messages.find((item) => item.id === action.id);
       if (!entry || !message) continue;
+      if (entry.dshRun) {
+        entry.controller.update({ ...action.patch, ...(selectedBotId ? { controls: [] } : {}) });
+        continue;
+      }
       if (entry.question) {
         const next = renderQuestionCard(message);
         entry.node.replaceWith(next);

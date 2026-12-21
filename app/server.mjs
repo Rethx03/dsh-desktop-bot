@@ -14,7 +14,8 @@
  */
 import { createServer } from 'node:http';
 import { randomUUID } from 'node:crypto';
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, open, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { pipeline } from 'node:stream/promises';
 import { existsSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -120,6 +121,37 @@ function isInside(parent, child) {
   const relative = path.relative(parent, child);
   return relative === ''
     || (!path.isAbsolute(relative) && relative !== '..' && !relative.startsWith(`..${path.sep}`));
+}
+
+async function sendDelivery(req, res, source, eventId, index) {
+  const event = source?.events.find((item) => item.eventId === eventId && item.kind === 'dsh.card' && item.card.kind === 'delivery');
+  const file = event?.card.files[index];
+  if (!file) return json(res, 404, { error: '交付文件不存在' });
+  let handle;
+  try {
+    const root = await realpath(source.cwd);
+    const target = await realpath(path.resolve(event.card.cwd, file.path));
+    if (!isInside(root, target)) return json(res, 403, { error: '交付文件必须在会话工作区内' });
+    if (!(await stat(target)).isFile()) return json(res, 404, { error: '交付文件不存在' });
+    handle = await open(target, 'r');
+    const info = await handle.stat();
+    if (!info.isFile()) return json(res, 404, { error: '交付文件不存在' });
+    const name = encodeURIComponent(path.basename(target)).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16)}`);
+    res.writeHead(200, {
+      'content-type': 'application/octet-stream',
+      'content-disposition': `attachment; filename*=UTF-8''${name}`,
+      'content-length': info.size,
+      'cache-control': 'no-store',
+      'x-content-type-options': 'nosniff',
+    });
+    if (req.method === 'HEAD') return res.end();
+    await pipeline(handle.createReadStream({ autoClose: false }), res);
+  } catch {
+    if (!res.headersSent) return json(res, 404, { error: '交付文件已移动或无法读取' });
+    res.destroy();
+  } finally {
+    await handle?.close();
+  }
 }
 
 /** 本地服务只接受回环 Host；浏览器带 Origin 时还必须同源。 */
@@ -786,6 +818,16 @@ export async function startServer(options = {}) {
         if (!core.getConversation(conversationId)) return json(res, 404, { error: 'unknown conversation' });
         return json(res, 200, { events: await core.events(conversationId) });
       }
+      const deliveryMatch = pathname.match(/^\/api\/(conversations|sub-bots)\/([^/]+)\/deliveries\/([a-f0-9-]+)\/(\d+)$/i);
+      if (deliveryMatch && ['GET', 'HEAD'].includes(req.method)) {
+        if (req.headers['sec-fetch-site'] === 'cross-site') return json(res, 403, { error: 'forbidden' });
+        const [, scope, encodedId, eventId, index] = deliveryMatch;
+        const id = decodeURIComponent(encodedId);
+        const conversation = scope === 'conversations' ? core.getConversation(id) : null;
+        const source = scope === 'sub-bots' ? await subBots.deliverySource(id)
+          : conversation ? { cwd: conversation.cwd, events: await core.events(id) } : null;
+        return await sendDelivery(req, res, source, eventId, Number(index));
+      }
       const episodesMatch = pathname.match(/^\/api\/conversations\/([^/]+)\/episodes$/);
       if (episodesMatch && req.method === 'GET') {
         return json(res, 200, { episodes: core.listEpisodes(decodeURIComponent(episodesMatch[1])) });
@@ -960,6 +1002,16 @@ export async function startServer(options = {}) {
         // 停止当前轮次：没有在跑的轮次时返回 ok:false，UI 据此收起运行态。
         const body = await readBody(req);
         return json(res, 200, { ok: core.cancel(body.conversationId) });
+      }
+      if (pathname === '/api/dsh-control' && req.method === 'POST') {
+        const body = await readBody(req);
+        if (!core.getConversation(body.conversationId)) return json(res, 404, { error: '会话不存在' });
+        try {
+          await core.controlDsh(body.conversationId, body);
+          return json(res, 200, { ok: true });
+        } catch (error) {
+          return json(res, 409, { error: error.message });
+        }
       }
       if (pathname === '/api/approvals' && req.method === 'POST') {
         const body = await readBody(req);

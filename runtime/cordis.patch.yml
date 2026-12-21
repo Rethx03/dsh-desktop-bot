@@ -13,6 +13,9 @@
   disabled: true
 
 - insert:
+    - id: present
+      name: '@deepseek-ai/dsh-tool-present'
+
     - id: claw-runtime
       name: '@claw/dsh-runtime'
       config:

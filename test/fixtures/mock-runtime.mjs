@@ -21,6 +21,8 @@ let approvalResolver = null;
 let questionResolver = null;
 const cancelled = new Set();
 const hostReplies = new Map();
+const featureSessions = new Set();
+const dshCard = (sessionId, card) => write({ v: 1, type: 'dsh_card', session_id: sessionId, card });
 
 function hostTool(requestId, name, args) {
   const callId = `${requestId}-host-${hostReplies.size}`;
@@ -135,6 +137,21 @@ async function runTurn(command) {
       }
     }
     write({ v: 1, type: 'session', request_id: requestId, session_id: sessionId, resumed });
+
+    if (mode === 'dsh_cards') {
+      if (command.prompt === '启动卡片') {
+        featureSessions.add(sessionId);
+        dshCard(sessionId, { kind: 'job', id: 'job-1', title: '后台测试', status: 'run', controls: ['cancel'] });
+        dshCard(sessionId, { kind: 'goal', id: 'goal-1', title: '目标', detail: '整理资料', status: 'run', revision: 1, controls: ['pause', 'cancel'] });
+        dshCard(sessionId, { kind: 'workflow', id: 'workflow-1', title: '文档流程', status: 'run', controls: ['cancel'] });
+        dshCard(sessionId, { kind: 'delivery', id: 'present-1', title: '交付文件', cwd: command.cwd,
+          files: [{ path: '报告.html' }, { path: '../private.txt' }, { path: 'missing.txt' }] });
+      } else {
+        for (const owner of featureSessions) dshCard(owner, { kind: 'job', id: 'job-1', outputDelta: '在其它会话运行时产出的日志\n' });
+      }
+      sendResult(requestId, sessionId, 'completed', { output: '', stop_reason: 'completed' });
+      return;
+    }
 
     if (mode === 'sub_bots_shutdown' || mode === 'sub_bots_approval') {
       if (command.child_notice) {
@@ -547,6 +564,17 @@ rl.on('line', (line) => {
         ],
       });
       return;
+    case 'dsh_control': {
+      const { session_id: session, kind, id, action, revision } = command;
+      const ok = featureSessions.has(session);
+      if (ok) {
+        const status = action === 'pause' ? 'paused' : action === 'resume' ? 'run' : 'idle';
+        dshCard(session, { kind, id, status, controls: action === 'pause' ? ['resume', 'cancel'] : action === 'resume' ? ['pause', 'cancel'] : [],
+          ...(kind === 'goal' ? { revision: revision + 1 } : {}) });
+      }
+      write({ v: 1, type: 'dsh_control_result', request_id: command.request_id, ok, ...(ok ? {} : { error: 'foreign session' }) });
+      return;
+    }
     case 'shutdown':
       if (mode === 'sub_bots_shutdown') return;
       process.exit(0);
