@@ -46,6 +46,7 @@ export function resetIds() {
 
 export class ChatModel {
   #messages = [];
+  #byId = new Map();
   #openText = null;
   #turnReply = [];
   #openThinking = null;
@@ -59,6 +60,21 @@ export class ChatModel {
 
   get messages() {
     return this.#messages;
+  }
+
+  getMessage(id) {
+    return this.#byId.get(id);
+  }
+
+  #appendMessage(message) {
+    this.#messages.push(message);
+    this.#byId.set(message.id, message);
+  }
+
+  #removeMessages(ids) {
+    if (!ids.size) return;
+    this.#messages = this.#messages.filter((message) => !ids.has(message.id));
+    for (const id of ids) this.#byId.delete(id);
   }
 
   snapshot() {
@@ -85,7 +101,7 @@ export class ChatModel {
             })),
           };
           this.#dshCards.set(key, message);
-          this.#messages.push(message);
+          this.#appendMessage(message);
           return [{ op: 'append', message }];
         }
         if (previous) {
@@ -99,7 +115,7 @@ export class ChatModel {
           controls: patch.controls ?? [], ...(outputDelta ? { output: outputDelta.slice(-12_000) } : {}),
         };
         this.#dshCards.set(key, message);
-        this.#messages.push(message);
+        this.#appendMessage(message);
         return [{ op: 'append', message }];
       }
       case 'turn.started':
@@ -118,7 +134,7 @@ export class ChatModel {
             // 旧版只把提交给模型的前 24,000 字符放进通知，完整回复在子 Bot 会话。
             ...(!event.childNoticeDetails && reply?.length === 24_000 && botId && taskId ? { fullReplyTaskId: taskId } : {}),
           };
-          this.#messages.push(message);
+          this.#appendMessage(message);
           return [{ op: 'append', message }];
         }
         {
@@ -132,7 +148,7 @@ export class ChatModel {
             text: String(event.prompt ?? '').trim(),
             ...(attachments.length > 0 ? { atts: messageAttachments(attachments) } : {}),
           };
-          this.#messages.push(message);
+          this.#appendMessage(message);
           return [{ op: 'append', message }];
         }
 
@@ -144,7 +160,7 @@ export class ChatModel {
           // 不写 label：组件按 done 自己切换「正在思考 / 已思考」。
           // open 只给回放用：正在思考的块默认展开，结束后收起。
           const message = { id: nextId('think'), kind: 'thinking', text: '', done: false, open: true };
-          this.#messages.push(message);
+          this.#appendMessage(message);
           this.#openThinking = message.id;
           actions.push({ op: 'append', message });
         }
@@ -163,7 +179,7 @@ export class ChatModel {
         }
         if (!this.#openText) {
           const message = { id: nextId('bot'), kind: 'text', role: 'bot', text: '' };
-          this.#messages.push(message);
+          this.#appendMessage(message);
           this.#turnReply.push(message);
           this.#openText = message.id;
           actions.push({ op: 'append', message });
@@ -184,7 +200,7 @@ export class ChatModel {
           status: 'run',
           input: typeof event.input === 'string' ? event.input : JSON.stringify(event.input ?? {}),
         };
-        this.#messages.push(message);
+        this.#appendMessage(message);
         this.#toolById.set(message.id, message);
         actions.push({ op: 'append', message });
         return actions;
@@ -212,7 +228,7 @@ export class ChatModel {
           status: 'pending',
           danger: false,
         };
-        this.#messages.push(message);
+        this.#appendMessage(message);
         this.#askById.set(message.id, message);
         actions.push({ op: 'append', message });
         return actions;
@@ -239,14 +255,14 @@ export class ChatModel {
           title: event.title ?? '任务计划',
           steps: (event.steps ?? []).map((step) => (typeof step === 'string' ? step : step.text)).filter(Boolean),
         };
-        this.#messages.push(message);
+        this.#appendMessage(message);
         actions.push({ op: 'append', message });
         return actions;
       }
 
       case 'progress.updated': {
         const message = { id: nextId('progress'), kind: 'progress', title: event.title ?? '任务进度', steps: event.steps ?? [] };
-        this.#messages.push(message);
+        this.#appendMessage(message);
         return [{ op: 'append', message }];
       }
 
@@ -257,21 +273,21 @@ export class ChatModel {
           name: event.name ?? String(event.path ?? '').split(/[\\/]/).pop() ?? '产物',
           meta: event.action === 'edit' ? '编辑' : '写入',
         };
-        this.#messages.push(message);
+        this.#appendMessage(message);
         return [{ op: 'append', message }];
       }
 
       case 'agents.updated': {
         const agents = event.agents ?? [];
         if (this.#agentsId) {
-          const existing = this.#messages.find((item) => item.id === this.#agentsId);
+          const existing = this.getMessage(this.#agentsId);
           if (existing) {
             existing.agents = agents;
             return [{ op: 'update', id: existing.id, patch: { agents } }];
           }
         }
         const message = { id: nextId('agents'), kind: 'agents', title: '子代理', agents };
-        this.#messages.push(message);
+        this.#appendMessage(message);
         this.#agentsId = message.id;
         return [{ op: 'append', message }];
       }
@@ -299,7 +315,7 @@ export class ChatModel {
           })),
           status: 'pending',
         };
-        this.#messages.push(message);
+        this.#appendMessage(message);
         this.#questionById.set(message.id, message);
         actions.push({ op: 'append', message });
         return actions;
@@ -315,7 +331,7 @@ export class ChatModel {
 
       case 'image.created': {
         const message = { id: nextId('image'), kind: 'image', src: event.src, caption: event.caption ?? '' };
-        this.#messages.push(message);
+        this.#appendMessage(message);
         return [{ op: 'append', message }];
       }
 
@@ -327,7 +343,7 @@ export class ChatModel {
           stats: event.stats ?? [],
           files: event.files ?? [],
         };
-        this.#messages.push(message);
+        this.#appendMessage(message);
         return [{ op: 'append', message }];
       }
 
@@ -339,7 +355,7 @@ export class ChatModel {
             id: nextId('notice'), kind: 'notice', title: '回复达到输出上限',
             detail: '已保留本轮生成的内容。', tone: 'warn',
           };
-          this.#messages.push(notice);
+          this.#appendMessage(notice);
           actions.push({ op: 'append', message: notice });
         }
         if (event.status !== 'completed') {
@@ -367,7 +383,7 @@ export class ChatModel {
         if (event.status !== 'completed' && !event.resumeRejected) {
           const retry = !this.#automaticTurn && event.childNotice !== true && event.status !== 'cancelled'
             ? ['重试'] : undefined;
-          const failure = this.#failureId ? this.#messages.find((item) => item.id === this.#failureId) : null;
+          const failure = this.getMessage(this.#failureId);
           if (failure) {
             // 这一轮确实失败了：给已经那张「运行出错」补上重试，不再追加一张同义卡。
             Object.assign(failure, { tone: 'fail', actions: retry });
@@ -381,7 +397,7 @@ export class ChatModel {
               tone: event.status === 'cancelled' ? 'warn' : 'fail',
               actions: retry,
             };
-            this.#messages.push(notice);
+            this.#appendMessage(notice);
             actions.push({ op: 'append', message: notice });
           }
         }
@@ -398,7 +414,7 @@ export class ChatModel {
           tone: 'fail',
           actions: ['新开会话'],
         };
-        this.#messages.push(notice);
+        this.#appendMessage(notice);
         return [{ op: 'append', message: notice }];
       }
 
@@ -411,7 +427,7 @@ export class ChatModel {
           detail: `${event.code ?? ''} ${event.message ?? ''}`.trim(),
           tone: 'warn',
         };
-        this.#messages.push(notice);
+        this.#appendMessage(notice);
         this.#failureId = notice.id;
         return [{ op: 'append', message: notice }];
       }
@@ -422,7 +438,7 @@ export class ChatModel {
   }
 
   #pushText(id, text) {
-    const message = this.#messages.find((item) => item.id === id);
+    const message = this.getMessage(id);
     if (message) message.text = `${message.text ?? ''}${text}`;
   }
 
@@ -431,7 +447,7 @@ export class ChatModel {
     if (typeof text !== 'string' || !text || this.#turnReply.map((message) => message.text).join('') === text) return [];
     if (this.#turnReply.length === 0) {
       const message = { id: nextId('bot'), kind: 'text', role: 'bot', text };
-      this.#messages.push(message);
+      this.#appendMessage(message);
       return [{ op: 'append', message }, { op: 'finish', id: message.id }];
     }
 
@@ -451,13 +467,13 @@ export class ChatModel {
       index += 1;
     }
     const removed = new Set(this.#turnReply.splice(index).map((message) => message.id));
-    this.#messages = this.#messages.filter((message) => !removed.has(message.id));
+    this.#removeMessages(removed);
     for (const id of removed) actions.push({ op: 'remove', id });
     return actions;
   }
 
   #finishMessage(id) {
-    const message = this.#messages.find((item) => item.id === id);
+    const message = this.getMessage(id);
     if (message && message.kind === 'thinking') Object.assign(message, { done: true, open: false });
   }
 
@@ -469,9 +485,9 @@ export class ChatModel {
       this.#openThinking = null;
     }
     if (this.#openText) {
-      const message = this.#messages.find((item) => item.id === this.#openText);
+      const message = this.getMessage(this.#openText);
       if (message?.text === '') {
-        this.#messages = this.#messages.filter((item) => item.id !== this.#openText);
+        this.#removeMessages(new Set([this.#openText]));
         actions.push({ op: 'remove', id: this.#openText });
       } else {
         actions.push({ op: 'finish', id: this.#openText });
