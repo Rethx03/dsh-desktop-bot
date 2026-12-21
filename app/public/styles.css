@@ -246,6 +246,22 @@ body {
 
 .stream-inner { flex: none; width: 100%; max-width: var(--measure); margin: 0 auto; }
 
+.load-older-messages {
+  flex: none;
+  align-self: center;
+  margin-bottom: 16px;
+  padding: 6px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--fill);
+  color: var(--muted);
+  font: inherit;
+  cursor: pointer;
+}
+.load-older-messages:hover { color: var(--text); border-color: var(--line-strong); }
+.load-older-messages:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.load-older-messages[hidden] { display: none; }
+
 /* claw-messages 的消息按自然高度排布；flex 默认会压缩它们导致卡片互相覆盖 */
 .stream-inner > * { flex: 0 0 auto; max-width: 100%; }
 /* 用户气泡靠右、收窄；其余消息与输入框同宽 */

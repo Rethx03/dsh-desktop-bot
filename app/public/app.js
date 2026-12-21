@@ -3,7 +3,7 @@ import 'claw-messages/styles.css';
 import { createMarkdownTextRenderer, renderMarkdown } from 'claw-messages/markdown';
 import { mountBlobMark, AVATAR_PRESETS, COLOR_OPTIONS, SHAPE_OPTIONS } from 'blobmark/vanilla';
 import 'blobmark/style.css';
-import { ChatModel } from '../../src/ui/chat-model.js';
+import { ConversationTimeline, replayConversation } from '../../src/ui/conversation-timeline.js';
 import { buildModelOptions, describeModelSelection } from '../../src/ui/model-options.js';
 import { PET_EYE_COLORS, PET_EYE_DEFAULT_COLOR, normalizePetEyes } from '../../src/core/avatar-eyes.js';
 import { retryPayload } from '../../src/ui/retry.js';
@@ -15,6 +15,7 @@ const $ = (id) => document.getElementById(id);
 const textRenderer = createTextRenderer(createMarkdownTextRenderer());
 const streamEl = $('stream');
 const scrollerEl = $('scroller');
+const loadOlderButton = $('load-older-messages');
 const entryNodes = new Map();
 const DSH_RUNS = { job: 'beginJob', goal: 'beginGoal', workflow: 'beginWorkflow' };
 const CHECK_ICON =
@@ -22,7 +23,12 @@ const CHECK_ICON =
 const SUBMENU_ICON =
   '<svg class="menu-chev" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M4.5 2.75 7.75 6l-3.25 3.25" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 
-let model = new ChatModel();
+let timeline = new ConversationTimeline();
+const timelineCache = new Map();
+const TIMELINE_CACHE_SIZE = 3;
+let historyStart = 0;
+let eventsConnected = false;
+let bottomFrame = 0;
 let avatar = null;
 /** 设置里放大的当前形象；形状缩略图按形状 id 记下来，换色时一起换。 */
 let avatarPreview = null;
@@ -385,13 +391,13 @@ const CHEVRON_ICON =
 
 /** 轮次序号 → 该轮的过程折叠栏。 */
 const turnGroups = new Map();
-/** 消息 id → 所属轮次序号（换主题重建时按它归组）。 */
-const messageTurn = new Map();
-/** 已经收尾的轮次：重建时直接建成收起态。 */
-const endedTurns = new Set();
-let turnSeq = 0;
-
 function setGroupOpen(group, open) {
+  if (open) {
+    for (const id of group.deferred.splice(0)) {
+      const message = timeline.model.getMessage(id);
+      if (message) mountEntry(message, group.stream, group.inner, true);
+    }
+  }
   group.box.dataset.open = String(open);
   group.head.setAttribute('aria-expanded', String(open));
 }
@@ -445,6 +451,7 @@ function createTurnGroup() {
     meta,
     inner,
     counts: new Map(),
+    deferred: [],
     // 栏内自带一条 claw-messages 流：update / remove 按它自己的容器走，节点在栏里也不会失联。
     stream: createStream(inner, { theme, markdown: true, textRenderer, onAction: handleAction }),
   };
@@ -456,40 +463,29 @@ function createTurnGroup() {
   return group;
 }
 
-/** 这一轮还有没结算的确认 / 提问：不能收起来，否则用户看不到要点的按钮。 */
-function turnHasPending(turn) {
-  return model.messages.some(
-    (message) =>
-      messageTurn.get(message.id) === turn &&
-      (message.kind === 'question' || message.kind === 'ask') &&
-      message.status === 'pending',
-  );
-}
-
 function turnGroupFor(turn, replay) {
   const existing = turnGroups.get(turn);
   if (existing) return existing;
   const group = createTurnGroup();
   turnGroups.set(turn, group);
-  if (replay && endedTurns.has(turn)) {
+  if (replay && timeline.endedTurns.has(turn)) {
     // 回放：这一轮早就收尾了，直接建成收起态，不播收起动画。
     group.box.dataset.stage = 'done';
     group.box.dataset.instant = 'true';
     group.head.hidden = false;
-    setGroupOpen(group, turnHasPending(turn));
+    setGroupOpen(group, timeline.hasPending(turn));
   }
   return group;
 }
 
 /** 一轮收尾：把本轮的过程组件收成一条栏。 */
 function settleTurnGroup() {
-  endedTurns.add(turnSeq);
-  const group = turnGroups.get(turnSeq);
+  const group = turnGroups.get(timeline.turn);
   if (!group || group.box.dataset.stage === 'done') return;
   group.box.dataset.stage = 'done';
   group.head.hidden = false;
   updateGroupMeta(group);
-  setGroupOpen(group, turnHasPending(turnSeq));
+  setGroupOpen(group, timeline.hasPending(timeline.turn));
 }
 
 function renderChildNotice(message) {
@@ -571,9 +567,23 @@ function renderChildNotice(message) {
  * replay：回放 / 换主题重建，按消息的最终状态整条渲染，不走流式控制器。
  */
 function appendEntry(message, { replay = false } = {}) {
-  const group = PROCESS_KINDS.has(message.kind) ? turnGroupFor(messageTurn.get(message.id) ?? turnSeq, replay) : null;
-  const s = group ? group.stream : ensureStream();
-  const host = group ? group.inner : streamEl;
+  if (!PROCESS_KINDS.has(message.kind)) {
+    mountEntry(message, ensureStream(), streamEl, replay);
+    return;
+  }
+  const group = turnGroupFor(timeline.turnOf(message.id), replay);
+  group.counts.set(message.kind, (group.counts.get(message.kind) ?? 0) + 1);
+  updateGroupMeta(group);
+  if (replay && group.box.dataset.open === 'false') {
+    group.deferred.push(message.id);
+    return;
+  }
+  // 收尾后到达的过程卡也应该能看到。
+  if (group.box.dataset.open !== 'true') setGroupOpen(group, true);
+  mountEntry(message, group.stream, group.inner, replay);
+}
+
+function mountEntry(message, s, host, replay) {
   if (selectedBotId && message.kind === 'text') {
     const sender = message.role === 'user';
     const author = document.createElement('div');
@@ -606,14 +616,7 @@ function appendEntry(message, { replay = false } = {}) {
   } else {
     entry = { node: s.append(message), stream: s };
   }
-  if (group) {
-    group.counts.set(message.kind, (group.counts.get(message.kind) ?? 0) + 1);
-    updateGroupMeta(group);
-    // 收尾后还漏进来一条过程组件：重新展开，别让它悄悄消失。
-    if (!replay && group.box.dataset.open !== 'true') setGroupOpen(group, true);
-  }
   entryNodes.set(message.id, entry);
-  return entry;
 }
 
 function ensureStream(theme = state?.settings?.theme ?? 'dark') {
@@ -631,25 +634,53 @@ function resetStreamForTheme(theme) {
     stream.destroy();
     stream = null;
   }
-  entryNodes.clear();
-  turnGroups.clear();
-  streamEl.innerHTML = '';
   streamEl.removeAttribute('data-theme');
   ensureStream(theme);
-  for (const message of model.messages) appendEntry(message, { replay: true });
-  syncEmpty();
-  rebuildPromptRail();
+  renderHistory(historyStart);
   stickToBottom(true);
 }
 
+function renderHistory(start) {
+  cancelAnimationFrame(bottomFrame);
+  bottomFrame = 0;
+  for (const entry of entryNodes.values()) clearTimeout(entry.timer);
+  entryNodes.clear();
+  turnGroups.clear();
+  ensureStream().clear();
+  historyStart = start;
+  for (const message of timeline.model.messages.slice(start)) appendEntry(message, { replay: true });
+  loadOlderButton.hidden = historyStart === 0;
+  syncEmpty();
+  rebuildPromptRail();
+}
+
+function loadOlderMessages(targetId) {
+  if (historyStart === 0 || !streamEl.firstElementChild) return;
+  const messages = timeline.model.messages;
+  const target = targetId ? messages.findIndex((message) => message.id === targetId) : historyStart;
+  if (target < 0 || (targetId && target >= historyStart)) return;
+  const start = timeline.pageStart(targetId ? Math.min(target + 1, historyStart) : historyStart);
+  const anchor = streamEl.firstElementChild;
+  const last = streamEl.lastElementChild;
+  const top = anchor.getBoundingClientRect().top;
+  for (const message of messages.slice(start, historyStart)) appendEntry(message, { replay: true });
+  const earlier = document.createDocumentFragment();
+  while (last.nextSibling) earlier.appendChild(last.nextSibling);
+  streamEl.insertBefore(earlier, anchor);
+  historyStart = start;
+  loadOlderButton.hidden = start === 0;
+  scrollerEl.scrollTop += anchor.getBoundingClientRect().top - top;
+  updateScrollAffordance();
+}
+
 function applyActions(actions) {
+  if (actions.length === 0) return;
   const s = ensureStream();
   const follow = nearBottom();
   let userAppended = false;
   for (const action of actions) {
     if (action.op === 'append') {
       const message = action.message;
-      messageTurn.set(message.id, turnSeq);
       appendEntry(message);
       if (message.kind === 'text' && message.role === 'user') userAppended = true;
       continue;
@@ -660,7 +691,7 @@ function applyActions(actions) {
         entry.controller.push(action.text);
         continue;
       }
-      const message = model.messages.find((item) => item.id === action.id);
+      const message = timeline.model.getMessage(action.id);
       if (entry?.node && message?.kind === 'text' && message.role === 'bot') {
         // 回放可能发生在本轮还在生成时，此时需要继续更新回放建立的节点。
         entry.streamingMarkdown = true;
@@ -683,14 +714,14 @@ function applyActions(actions) {
         flushMarkdownRedraw(entry);
         entry.streamingMarkdown = false;
       } else if (entry?.node) {
-        const message = model.messages.find((item) => item.id === action.id);
+        const message = timeline.model.getMessage(action.id);
         if (message?.kind === 'thinking') entry.node = (entry.stream ?? s).update(entry.node, message);
       }
       continue;
     }
     if (action.op === 'update') {
       const entry = entryNodes.get(action.id);
-      const message = model.messages.find((item) => item.id === action.id);
+      const message = timeline.model.getMessage(action.id);
       if (!entry || !message) continue;
       if (entry.dshRun) {
         entry.controller.update({ ...action.patch, ...(selectedBotId ? { controls: [] } : {}) });
@@ -717,16 +748,14 @@ function applyActions(actions) {
       continue;
     }
   }
-  if (actions.length > 0) {
-    syncEmpty();
-    if (follow) stickToBottom(true);
-    if (userAppended) rebuildPromptRail();
-  }
+  syncEmpty();
+  if (follow) stickToBottom(true);
+  if (userAppended) rebuildPromptRail();
 }
 
 /** 没有消息时给一句开场白，有消息就收起来。 */
 function syncEmpty() {
-  $('stream-empty').hidden = model.messages.length > 0;
+  $('stream-empty').hidden = timeline.model.messages.length > 0;
 }
 
 function nearBottom() {
@@ -735,8 +764,10 @@ function nearBottom() {
 
 /** 贴底跟随；用户主动往上翻时不打扰。 */
 function stickToBottom(force = false) {
+  if (bottomFrame) return;
   if (!force && !nearBottom()) return;
-  requestAnimationFrame(() => {
+  bottomFrame = requestAnimationFrame(() => {
+    bottomFrame = 0;
     scrollerEl.scrollTop = scrollerEl.scrollHeight;
     updateScrollAffordance();
   });
@@ -788,7 +819,7 @@ function flushMarkdownRedraw(entry) {
     clearTimeout(entry.timer);
     entry.timer = null;
   }
-  const target = entry.dirty ?? model.messages.find((item) => item.id === entry.messageId);
+  const target = entry.dirty ?? timeline.model.getMessage(entry.messageId);
   entry.dirty = null;
   if (!target) return;
   redrawMarkdown(entry, target);
@@ -930,68 +961,73 @@ async function refreshSubBots() {
   renderBotSelection();
 }
 
-async function openConversation(id, botId = null, { refresh = false } = {}) {
-  const previous = { id: activeConversationId, botId: selectedBotId, profile: selectedBotProfile };
-  activeConversationId = id;
-  selectedBotId = botId;
-  selectedBotProfile = null;
-  renderBotSelection();
-  const loading = { pending: [] };
-  timelineLoad = loading;
-  let events;
-  try {
-    const endpoint = botId ? `/api/sub-bots/${encodeURIComponent(botId)}/events` : `/api/conversations/${id}/events`;
-    const timeline = id ? await api(endpoint) : { events: [] };
-    if (timelineLoad !== loading) return;
-    events = timeline.events;
-    selectedBotProfile = timeline.bot ?? null;
-    if (!botId) mainConversationId = id;
-    renderBotSelection();
-    if (!refresh) lastSend = null;
-  } catch (error) {
-    if (timelineLoad !== loading) return;
-    activeConversationId = previous.id;
-    selectedBotId = previous.botId;
-    selectedBotProfile = previous.profile;
-    renderBotSelection();
-    throw error;
-  } finally {
-    if (timelineLoad === loading) timelineLoad = null;
-  }
-  const persisted = new Set(events.map((event) => event.eventId).filter(Boolean));
-  events.push(...loading.pending.filter((event) => !persisted.has(event.eventId)));
+function rememberTimeline(id, snapshot) {
+  if (!id || !eventsConnected) return;
+  timelineCache.delete(id);
+  timelineCache.set(id, snapshot);
+  if (timelineCache.size > TIMELINE_CACHE_SIZE) timelineCache.delete(timelineCache.keys().next().value);
+}
+
+function showConversation(id, botId, snapshot, refresh) {
   const follow = !refresh || nearBottom();
   const scrollTop = scrollerEl.scrollTop;
-  model = new ChatModel();
-  entryNodes.clear();
-  turnGroups.clear();
-  messageTurn.clear();
-  endedTurns.clear();
-  turnSeq = 0;
-  // 先把事件流跑一遍：记下每条消息属于哪一轮、哪些轮次已经收尾（决定回放时收不收起）。
-  const seen = new Set();
-  for (const event of events) {
-    if (event.kind === 'turn.started') turnSeq += 1;
-    model.apply(event);
-    for (const message of model.messages) {
-      if (seen.has(message.id)) continue;
-      seen.add(message.id);
-      messageTurn.set(message.id, turnSeq);
-    }
-    if (event.kind === 'turn.ended') endedTurns.add(turnSeq);
-  }
-  ensureStream();
-  stream.clear();
-  for (const message of model.messages) appendEntry(message, { replay: true });
-  syncEmpty();
-  rebuildPromptRail();
+  activeConversationId = id;
+  selectedBotId = botId;
+  selectedBotProfile = snapshot.profile;
+  if (!botId) mainConversationId = id;
+  if (!refresh) lastSend = null;
+  timeline = snapshot.timeline;
+  rememberTimeline(id, snapshot);
+  renderBotSelection();
+  renderHistory(follow ? timeline.pageStart() : Math.min(historyStart, timeline.pageStart()));
   if (follow) stickToBottom(true);
   else scrollerEl.scrollTop = scrollTop;
   updateScrollAffordance();
-  // 回放里最后一轮还没收尾（刷新时正在跑）：恢复运行态。
-  const started = events.findLastIndex((event) => event.kind === 'turn.started');
-  const ended = events.findLastIndex((event) => event.kind === 'turn.ended');
-  setRunning(started > ended);
+  setRunning(timeline.running);
+}
+
+async function openConversation(id, botId = null, { refresh = false, restart = false } = {}) {
+  const previous = timelineLoad;
+  if (!refresh && !restart && ((previous && previous.id === id) || (!previous && id === activeConversationId))) return;
+  previous?.controller.abort();
+  timelineLoad = null;
+  if (previous && previous.id === activeConversationId && previous.id !== id) {
+    for (const event of previous.pending) applyLiveConversationEvent(event);
+  }
+  scrollerEl.removeAttribute('aria-busy');
+  syncSendState();
+  if (!refresh && id === activeConversationId) return;
+
+  const cached = eventsConnected && !refresh && !restart ? timelineCache.get(id) : null;
+  if (cached) {
+    showConversation(id, botId, cached, false);
+    return;
+  }
+  const controller = new AbortController();
+  const loading = {
+    id, botId, refresh, controller, connected: eventsConnected,
+    pending: previous?.id === id ? previous.pending : [],
+  };
+  timelineLoad = loading;
+  scrollerEl.setAttribute('aria-busy', 'true');
+  syncSendState();
+  try {
+    const endpoint = botId ? `/api/sub-bots/${encodeURIComponent(botId)}/events` : `/api/conversations/${encodeURIComponent(id)}/events`;
+    const history = id ? await api(endpoint, { signal: controller.signal }) : { events: [] };
+    const replayed = await replayConversation(history.events, loading.pending, { signal: controller.signal });
+    if (timelineLoad !== loading) return;
+    showConversation(id, botId, { timeline: replayed, profile: history.bot ?? null }, refresh);
+  } catch (error) {
+    if (timelineLoad !== loading) return;
+    if (id === activeConversationId) for (const event of loading.pending) applyLiveConversationEvent(event);
+    throw error;
+  } finally {
+    if (timelineLoad === loading) {
+      timelineLoad = null;
+      scrollerEl.removeAttribute('aria-busy');
+      syncSendState();
+    }
+  }
 }
 
 async function newConversation() {
@@ -1000,7 +1036,6 @@ async function newConversation() {
     body: JSON.stringify({ title: `对话 ${new Date().toLocaleTimeString()}` }),
   });
   state = await api('/api/state');
-  activeConversationId = body.conversation.id;
   await openConversation(body.conversation.id);
   $('input').focus();
 }
@@ -1017,8 +1052,8 @@ async function send(text, attachments = null) {
 
 /** 重试：把这一轮的用户消息原样再发一次。 */
 function retryLastPrompt() {
-  if (activeTurn || selectedBotId) return;
-  const payload = retryPayload({ lastSend, messages: model.messages });
+  if (activeTurn || selectedBotId || timelineLoad) return;
+  const payload = retryPayload({ lastSend, messages: timeline.model.messages });
   if (!payload.text && !(payload.attachments?.length > 0)) return;
   setRunning(true);
   void send(payload.text, payload.attachments).catch((error) => {
@@ -1051,16 +1086,37 @@ async function stop() {
 
 /* ---------------- 事件流 ---------------- */
 
+function applyLiveConversationEvent(event) {
+  if (event.kind === 'turn.started') setRunning(true);
+  applyActions(timeline.apply(event));
+  if (!selectedBotId) renderAvatarState(event.kind);
+  if (event.kind !== 'turn.ended') return;
+  settleTurnGroup();
+  setRunning(false);
+  const afterText = event.afterTurn?.status === 'completed' ? String(event.afterTurn.output ?? '').trim() : '';
+  if (event.ok && afterText && !/^无[\s。.!！]*$/.test(afterText)) notify(`小动作：${afterText}`, { duration: 5000 });
+  if (pendingTheme) {
+    const theme = pendingTheme;
+    pendingTheme = null;
+    resetStreamForTheme(theme);
+  }
+}
+
 function connectEvents() {
   const source = new EventSource('/api/events');
   source.onopen = () => {
+    eventsConnected = true;
     void refreshSubBots().catch((error) => notify(error.message, { tone: 'fail' }));
     if (eventsDown) {
       eventsDown = false;
       hideToast();
     }
-    // 首次订阅与历史读取之间，以及重连前，都可能已经有事件落盘。
-    if (activeConversationId && !timelineLoad) {
+    const loading = timelineLoad;
+    // 若历史读取早于订阅建立，重新取快照，覆盖中间可能遗漏的事件。
+    if (loading && !loading.connected) {
+      void openConversation(loading.id, loading.botId, { refresh: loading.refresh, restart: true })
+        .catch((error) => notify(`同步对话失败：${error.message}`, { tone: 'warn' }));
+    } else if (activeConversationId && !loading) {
       void openConversation(activeConversationId, selectedBotId, { refresh: true })
         .catch((error) => notify(`同步对话失败：${error.message}`, { tone: 'warn' }));
     }
@@ -1077,34 +1133,18 @@ function connectEvents() {
       void refreshSubBots().catch((error) => notify(error.message, { tone: 'fail' }));
       return;
     }
-    if (event.conversationId !== activeConversationId) return;
-    if (timelineLoad) {
+    if (timelineLoad?.id === event.conversationId) {
       timelineLoad.pending.push(event);
       return;
     }
-    if (event.kind === 'turn.started') {
-      turnSeq += 1;
-      setRunning(true);
-    }
-    applyActions(model.apply(event));
-    if (!selectedBotId) renderAvatarState(event.kind);
-    if (event.kind === 'turn.ended') {
-      // 本轮到此为止：把过程组件收成一条栏，最后的文本总结留在外面。
-      settleTurnGroup();
-      setRunning(false);
-      const afterText = event.afterTurn?.status === 'completed' ? String(event.afterTurn.output ?? '').trim() : '';
-      if (event.ok && afterText && !/^无[\s。.!！]*$/.test(afterText)) {
-        // 自发反馈是后台动作，不占消息卡：只在输入框上方短暂提示。
-        notify(`小动作：${afterText}`, { duration: 5000 });
-      }
-      if (pendingTheme) {
-        const theme = pendingTheme;
-        pendingTheme = null;
-        resetStreamForTheme(theme);
-      }
-    }
+    if (!event.conversationId) return;
+    if (event.conversationId === activeConversationId) applyLiveConversationEvent(event);
+    else timelineCache.get(event.conversationId)?.timeline.apply(event);
   };
   source.onerror = () => {
+    eventsConnected = false;
+    timelineCache.clear();
+    if (timelineLoad) timelineLoad.connected = false;
     if (eventsDown) return;
     eventsDown = true;
     notify('与本地服务的连接断开，重试中…', { tone: 'warn', duration: 0 });
@@ -2146,9 +2186,9 @@ function composerIsEmpty() {
 }
 
 function syncSendState() {
-  $('send').disabled = activeTurn
+  $('send').disabled = Boolean(timelineLoad && !timelineLoad.refresh) || (activeTurn
     ? stopping
-    : composerIsEmpty() && pendingAttachments.length === 0;
+    : composerIsEmpty() && pendingAttachments.length === 0);
 }
 
 /** 运行中：发送键换成「停止」，输入区只读（保留焦点，轮次结束后可以直接接着打字）。 */
@@ -2421,10 +2461,10 @@ function previewPrompt(text) {
 
 function rebuildPromptRail() {
   const rail = $('prompt-rail');
-  const users = model.messages.filter((message) => message.kind === 'text' && message.role === 'user');
+  const users = timeline.recentPrompts;
   rail.textContent = '';
   rail.hidden = users.length === 0;
-  for (const message of users.slice(-20)) {
+  for (const message of users) {
     const line = document.createElement('button');
     line.type = 'button';
     line.className = 'prompt-line';
@@ -2434,10 +2474,8 @@ function rebuildPromptRail() {
     label.textContent = previewPrompt(message.text);
     line.appendChild(label);
     line.addEventListener('click', () => {
-      // 主题重建后 entryNodes 会清空，按 DOM 顺序兜底。
-      const nodes = streamEl.querySelectorAll('.cm-msg--user');
-      const index = users.indexOf(message);
-      nodes[index]?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      if (!entryNodes.has(message.id)) loadOlderMessages(message.id);
+      entryNodes.get(message.id)?.node.scrollIntoView({ block: 'center', behavior: 'smooth' });
     });
     rail.appendChild(line);
   }
@@ -3083,12 +3121,14 @@ async function boot() {
   ensureStream();
   syncEmpty();
   const first = sortConversations(state.conversations)[0];
+  mainConversationId = first?.id ?? null;
+  const noEvents = new URLSearchParams(location.search).has('noevents');
+  if (!noEvents) connectEvents();
   if (first) await openConversation(first.id);
-  if (!new URLSearchParams(location.search).has('noevents')) connectEvents();
-  else await refreshSubBots();
+  if (noEvents) await refreshSubBots();
   $('avatar').addEventListener('click', () => {
     avatar?.poke('bounce');
-    if (selectedBotId) {
+    if (selectedBotId || timelineLoad?.botId) {
       void openConversation(mainConversationId).catch((error) => notify(error.message, { tone: 'fail' }));
     }
   });
@@ -3099,7 +3139,7 @@ async function boot() {
 
   $('composer').addEventListener('submit', (event) => {
     event.preventDefault();
-    if (selectedBotId) return;
+    if (selectedBotId || (timelineLoad && !timelineLoad.refresh)) return;
     if (activeTurn) {
       void stop();
       return;
@@ -3139,6 +3179,7 @@ async function boot() {
   window.addEventListener('resize', autoGrow);
   wireAttach();
   scrollerEl.addEventListener('scroll', updateScrollAffordance, { passive: true });
+  loadOlderButton.addEventListener('click', () => loadOlderMessages());
   window.addEventListener('resize', updateScrollAffordance);
   $('jump-bottom').addEventListener('click', () => {
     scrollerEl.scrollTo({ top: scrollerEl.scrollHeight, behavior: 'smooth' });
